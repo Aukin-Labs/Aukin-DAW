@@ -1,0 +1,700 @@
+//! Estado de la aplicación y acciones. Cada vista vive en su módulo.
+
+mod config;
+#[cfg(test)]
+mod interaction_tests;
+mod live;
+mod mixer;
+mod prefs;
+mod theme;
+mod timeline;
+mod toolbar;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use aukin_daw::engine::{self, Engine, METERS, Mix, Output};
+use aukin_daw::media::Asset;
+use aukin_daw::model::{AssetInfo, Clip, Song, Track};
+use aukin_daw::storage;
+use config::{Settings, data_dir};
+use eframe::egui::{self, Color32, Key, Modifiers};
+use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
+
+const UNDO_LIMIT: usize = 200;
+
+#[derive(Clone)]
+struct Loaded {
+    song: Song,
+    assets: HashMap<u32, Asset>,
+}
+
+impl Loaded {
+    fn empty() -> Self {
+        Self { song: Song::default(), assets: HashMap::new() }
+    }
+}
+
+/// Trabajo lento hecho fuera del hilo de la interfaz.
+enum Done {
+    Song(PathBuf, u32, Result<Loaded, String>),
+    Audio(u32, Vec<Result<(String, Asset), String>>),
+}
+
+pub struct App {
+    settings: Settings,
+    engine: Engine,
+    devices: Vec<String>,
+    current: Loaded,
+    path: Option<PathBuf>,
+
+    /// Canción tal como está en disco, para saber si hay cambios.
+    saved: Song,
+    /// Último estado ya anotado en el historial.
+    committed: Song,
+    undo: Vec<Song>,
+    redo: Vec<Song>,
+
+    live: bool,
+    selected_song: Option<usize>,
+    /// Siguiente canción de la playlist, ya en memoria para cambiar al instante.
+    preload: Option<(PathBuf, Loaded)>,
+    loading: Vec<PathBuf>,
+    wanted: Option<PathBuf>,
+    importing: bool,
+    sender: Sender<Done>,
+    receiver: Receiver<Done>,
+
+    /// Píxeles por segundo.
+    zoom: f32,
+    scroll_seconds: f64,
+    selected_clip: Option<(usize, usize)>,
+    drag: Option<timeline::Drag>,
+    track_levels: [f32; METERS],
+    output_levels: [f32; METERS],
+
+    preferences: Option<prefs::Tab>,
+    status: String,
+    remix: bool,
+    /// Dónde quedaron las pistas en pantalla, para simular el ratón.
+    #[cfg(test)]
+    layout: (f32, Vec<egui::Rangef>),
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::apply(&cc.egui_ctx);
+        let settings = Settings::load();
+        cc.egui_ctx.set_zoom_factor(settings.ui_scale);
+        let (sender, receiver) = channel();
+        let mut app = Self {
+            engine: Engine::silent(),
+            settings,
+            devices: Vec::new(),
+            current: Loaded::empty(),
+            path: None,
+            saved: Song::default(),
+            committed: Song::default(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            live: false,
+            selected_song: None,
+            preload: None,
+            loading: Vec::new(),
+            wanted: None,
+            importing: false,
+            sender,
+            receiver,
+            zoom: 24.0,
+            scroll_seconds: 0.0,
+            selected_clip: None,
+            drag: None,
+            track_levels: [0.0; METERS],
+            output_levels: [0.0; METERS],
+            preferences: None,
+            status: String::new(),
+            remix: true,
+            #[cfg(test)]
+            layout: Default::default(),
+        };
+        app.connect_audio();
+
+        // `aukin-daw cancion.aukin` abre esa canción; si no, la última usada.
+        let argument = std::env::args_os().nth(1).map(PathBuf::from);
+        let last = app.settings.last_song.clone().filter(|p| app.settings.reopen_last && p.exists());
+        if let Some(path) = argument.or(last) {
+            app.selected_song = app.settings.setlist.iter().position(|s| *s == path);
+            app.open_song(path, &cc.egui_ctx);
+        }
+        // Atajos para revisar las vistas sin usar el ratón (solo en desarrollo).
+        if cfg!(debug_assertions) {
+            match std::env::var("AUKIN_VIEW").as_deref() {
+                Ok("live") => app.live = true,
+                Ok("prefs") => app.preferences = Some(prefs::Tab::Routing),
+                _ => {}
+            }
+        }
+        app
+    }
+
+    // ---- Audio ----
+
+    fn connect_audio(&mut self) {
+        self.devices = engine::device_names();
+        let old_rate = self.engine.rate;
+        // Suelta el dispositivo anterior antes de abrir el nuevo.
+        self.engine = Engine::silent();
+        match Engine::open(self.settings.device.as_deref(), self.settings.buffer) {
+            Ok(engine) => self.engine = engine,
+            Err(e) => self.status = format!("Audio: {e:#}"),
+        }
+        if self.engine.rate != old_rate {
+            self.preload = None;
+            let rate = self.engine.rate;
+            let names: HashMap<u32, String> =
+                self.current.song.assets.iter().map(|a| (a.id, a.file_name.clone())).collect();
+            for (id, asset) in &mut self.current.assets {
+                let name = names.get(id).map(String::as_str).unwrap_or("");
+                match Asset::load(asset.bytes.clone(), name, rate) {
+                    Ok(new) => *asset = new,
+                    Err(e) => self.status = format!("{e:#}"),
+                }
+            }
+        }
+        self.remix = true;
+    }
+
+    fn routes(&self) -> HashMap<String, Output> {
+        self.settings.routes.get(&self.engine.device_name).cloned().unwrap_or_default()
+    }
+
+    fn missing_outputs(&self) -> Vec<String> {
+        let routes = self.routes();
+        let mut missing: Vec<String> = self
+            .current
+            .song
+            .tracks
+            .iter()
+            .filter(|t| !routes.get(&t.bus).copied().unwrap_or_default().fits(self.engine.channels))
+            .map(|t| t.bus.clone())
+            .collect();
+        missing.sort();
+        missing.dedup();
+        missing
+    }
+
+    fn update_levels(&mut self, dt: f32) {
+        let decay = 0.05f32.powf(dt);
+        for i in 0..METERS {
+            self.track_levels[i] = (self.track_levels[i] * decay).max(self.engine.track_peak(i));
+            self.output_levels[i] = (self.output_levels[i] * decay).max(self.engine.output_peak(i));
+        }
+    }
+
+    fn toggle_play(&mut self) {
+        if self.engine.playing() {
+            self.engine.pause();
+        } else if self.wanted.is_none() {
+            self.engine.play();
+        }
+    }
+
+    // ---- Ajustes e historial ----
+
+    fn save_settings(&mut self) {
+        if let Err(e) = self.settings.save() {
+            self.status = format!("No se pudieron guardar los ajustes: {e}");
+        }
+    }
+
+    fn report<T>(&mut self, result: anyhow::Result<T>, ok: &str) -> Option<T> {
+        match result {
+            Ok(value) => {
+                self.status = ok.into();
+                Some(value)
+            }
+            Err(e) => {
+                self.status = format!("Error: {e:#}");
+                None
+            }
+        }
+    }
+
+    fn dirty(&self) -> bool {
+        self.current.song != self.saved
+    }
+
+    /// Anota un paso cuando el gesto termina, para que un arrastre sea uno solo.
+    fn record_history(&mut self, ctx: &egui::Context) {
+        let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
+        if !busy && self.current.song != self.committed {
+            self.undo.push(std::mem::replace(&mut self.committed, self.current.song.clone()));
+            if self.undo.len() > UNDO_LIMIT {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+    }
+
+    fn step_history(&mut self, back: bool) {
+        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        if let Some(song) = from.pop() {
+            to.push(std::mem::replace(&mut self.current.song, song));
+            self.committed = self.current.song.clone();
+            self.selected_clip = None;
+            self.drag = None;
+            self.remix = true;
+        }
+    }
+
+    // ---- Edición ----
+
+    fn delete_clip(&mut self) {
+        if let Some((track, clip)) = self.selected_clip.take() {
+            if let Some(track) = self.current.song.tracks.get_mut(track) {
+                if clip < track.clips.len() {
+                    track.clips.remove(clip);
+                    self.remix = true;
+                }
+            }
+        }
+    }
+
+    fn duplicate_clip(&mut self) {
+        let Some((t, c)) = self.selected_clip else { return };
+        let Some(track) = self.current.song.tracks.get_mut(t) else { return };
+        let Some(clip) = track.clips.get(c).copied() else { return };
+        let Some(asset) = self.current.assets.get(&clip.asset) else { return };
+        track.clips.push(Clip { start: clip.start + asset.seconds(), ..clip });
+        self.selected_clip = Some((t, track.clips.len() - 1));
+        self.remix = true;
+    }
+
+    // ---- Canciones ----
+
+    fn may_discard(&self) -> bool {
+        !self.dirty()
+            || MessageDialog::new()
+                .set_title("Cambios sin guardar")
+                .set_description("Se perderán los cambios de la canción actual. ¿Continuar?")
+                .set_buttons(MessageButtons::YesNo)
+                .show()
+                == MessageDialogResult::Yes
+    }
+
+    fn set_song(&mut self, loaded: Loaded, path: Option<PathBuf>) {
+        self.engine.stop();
+        self.saved = loaded.song.clone();
+        self.committed = loaded.song.clone();
+        self.current = loaded;
+        self.undo.clear();
+        self.redo.clear();
+        self.selected_clip = None;
+        self.drag = None;
+        self.scroll_seconds = 0.0;
+        self.remix = true;
+        if path.is_some() && self.settings.last_song != path {
+            self.settings.last_song = path.clone();
+            self.save_settings();
+        }
+        self.path = path;
+    }
+
+    fn new_song(&mut self) {
+        if self.may_discard() {
+            self.wanted = None;
+            self.selected_song = None;
+            self.set_song(Loaded::empty(), None);
+        }
+    }
+
+    fn dialog(&self, name: &str, extension: &str) -> FileDialog {
+        let dialog = FileDialog::new().add_filter(name, &[extension]);
+        match &self.settings.songs_folder {
+            Some(folder) => dialog.set_directory(folder),
+            None => dialog,
+        }
+    }
+
+    fn open_dialog(&mut self, ctx: &egui::Context) {
+        if !self.may_discard() {
+            return;
+        }
+        if let Some(path) = self.dialog("Canción Aukin", "aukin").pick_file() {
+            self.saved = self.current.song.clone();
+            self.selected_song = None;
+            self.open_song(path, ctx);
+        }
+    }
+
+    fn load_in_background(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.loading.contains(&path) {
+            return;
+        }
+        self.loading.push(path.clone());
+        let (sender, rate, ctx) = (self.sender.clone(), self.engine.rate, ctx.clone());
+        std::thread::spawn(move || {
+            let result = storage::load_song(&path, rate)
+                .map(|(song, assets)| Loaded { song, assets })
+                .map_err(|e| format!("{e:#}"));
+            let _ = sender.send(Done::Song(path, rate, result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn open_song(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.engine.stop();
+        match self.preload.take() {
+            Some((ready, loaded)) if ready == path => {
+                self.wanted = None;
+                self.set_song(loaded, Some(path));
+                self.preload_next(ctx);
+            }
+            _ => {
+                self.wanted = Some(path.clone());
+                self.load_in_background(path, ctx);
+            }
+        }
+    }
+
+    fn preload_next(&mut self, ctx: &egui::Context) {
+        let next = self.selected_song.and_then(|i| self.settings.setlist.get(i + 1)).cloned();
+        if let Some(path) = next {
+            if self.preload.as_ref().is_none_or(|(p, _)| *p != path) {
+                self.load_in_background(path, ctx);
+            }
+        }
+    }
+
+    fn select_song(&mut self, index: usize, ctx: &egui::Context) {
+        if let Some(path) = self.settings.setlist.get(index).cloned() {
+            if self.may_discard() {
+                self.saved = self.current.song.clone();
+                self.selected_song = Some(index);
+                self.open_song(path, ctx);
+            }
+        }
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        while let Ok(done) = self.receiver.try_recv() {
+            match done {
+                Done::Song(path, rate, result) => {
+                    self.loading.retain(|p| *p != path);
+                    let wanted = self.wanted.as_ref() == Some(&path);
+                    if rate != self.engine.rate {
+                        if wanted {
+                            self.load_in_background(path, ctx);
+                        }
+                        continue;
+                    }
+                    match result {
+                        Ok(loaded) if wanted => {
+                            self.wanted = None;
+                            self.status.clear();
+                            self.set_song(loaded, Some(path));
+                            self.preload_next(ctx);
+                        }
+                        Ok(loaded) => self.preload = Some((path, loaded)),
+                        Err(e) => {
+                            if wanted {
+                                // No dejar la canción anterior como si fuera la elegida.
+                                self.wanted = None;
+                                self.set_song(Loaded::empty(), None);
+                            }
+                            self.status = format!("Error: {e}");
+                        }
+                    }
+                }
+                Done::Audio(rate, files) => {
+                    self.importing = false;
+                    if rate != self.engine.rate {
+                        self.status = "Cambió la salida de audio; vuelve a importar".into();
+                        continue;
+                    }
+                    self.status.clear();
+                    for file in files {
+                        match file {
+                            Ok((file_name, asset)) => self.add_track(file_name, asset),
+                            Err(e) => self.status = format!("Error: {e}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn add_track(&mut self, file_name: String, asset: Asset) {
+        // Los audios de pasos deshechos siguen en memoria: su número no se reutiliza.
+        let in_memory = self.current.assets.keys().map(|id| id + 1).max().unwrap_or(0);
+        let id = self.current.song.next_asset_id().max(in_memory);
+        let mut track = Track::new(storage::song_title(Path::new(&file_name)));
+        let lower = track.name.to_lowercase();
+        if lower.contains("click") || lower.contains("metr") {
+            track.bus = "Click".into();
+        } else if lower.contains("guia") || lower.contains("guía") || lower.contains("guide") {
+            track.bus = "Guía".into();
+        }
+        track.clips.push(Clip { asset: id, start: 0.0 });
+        self.current.song.assets.push(AssetInfo { id, file_name });
+        self.current.song.tracks.push(track);
+        self.current.assets.insert(id, asset);
+        self.remix = true;
+    }
+
+    fn import_audio(&mut self, ctx: &egui::Context) {
+        if self.importing {
+            return;
+        }
+        let Some(files) = FileDialog::new().add_filter("Audio", &["wav", "mp3", "flac", "ogg"]).pick_files() else {
+            return;
+        };
+        self.importing = true;
+        self.status = "Importando audio…".into();
+        let (sender, rate, ctx) = (self.sender.clone(), self.engine.rate, ctx.clone());
+        std::thread::spawn(move || {
+            let results = files
+                .iter()
+                .map(|path| {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let bytes = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+                    let asset = Asset::load(Arc::new(bytes), &name, rate).map_err(|e| format!("{e:#}"))?;
+                    Ok((name, asset))
+                })
+                .collect();
+            let _ = sender.send(Done::Audio(rate, results));
+            ctx.request_repaint();
+        });
+    }
+
+    fn save(&mut self, ask: bool) {
+        let path = match &self.path {
+            Some(path) if !ask => path.clone(),
+            _ => {
+                let Some(path) = self
+                    .dialog("Canción Aukin", "aukin")
+                    .set_file_name(format!("{}.aukin", self.current.song.name))
+                    .save_file()
+                else {
+                    return;
+                };
+                self.current.song.name = storage::song_title(&path);
+                path
+            }
+        };
+        let result = storage::save_song(&path, &self.current.song, &self.current.assets);
+        if self.report(result, "Canción guardada").is_some() {
+            if self.preload.as_ref().is_some_and(|(p, _)| *p == path) {
+                self.preload = None;
+            }
+            self.saved = self.current.song.clone();
+            self.settings.last_song = Some(path.clone());
+            self.path = Some(path);
+            self.save_settings();
+        }
+    }
+
+    // ---- Playlist ----
+
+    fn add_to_setlist(&mut self) {
+        if let Some(files) = self.dialog("Canción Aukin", "aukin").pick_files() {
+            self.settings.setlist.extend(files);
+            self.save_settings();
+        }
+    }
+
+    fn export_setlist(&mut self) {
+        let Some(path) = self.dialog("Playlist Aukin", "aukinset").set_file_name("Playlist.aukinset").save_file()
+        else {
+            return;
+        };
+        let result = storage::export_set(&path, &self.settings.setlist);
+        self.report(result, "Playlist exportada");
+    }
+
+    fn import_setlist(&mut self) {
+        let Some(path) = self.dialog("Playlist Aukin", "aukinset").pick_file() else { return };
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or_default();
+        let folder = data_dir().join("playlists").join(format!("{} {stamp}", storage::song_title(&path)));
+        let result = storage::import_set(&path, &folder);
+        if let Some(songs) = self.report(result, "Playlist importada") {
+            self.settings.setlist = songs;
+            self.selected_song = None;
+            self.preload = None;
+            self.save_settings();
+        }
+    }
+
+    // ---- Modo y atajos ----
+
+    fn set_live(&mut self, ctx: &egui::Context, live: bool) {
+        self.live = live;
+        self.engine.set_test_channel(0);
+        self.preferences = None;
+        self.drag = None;
+        if self.settings.live_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(live));
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let key = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
+        if key(Modifiers::NONE, Key::Space) {
+            self.toggle_play();
+        }
+        if key(Modifiers::NONE, Key::F11) {
+            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+        }
+        // En vivo no hay atajos que modifiquen la canción.
+        if self.live {
+            return;
+        }
+        let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        // Las combinaciones con Mayús van primero: Ctrl+Z también las reconocería.
+        if key(shift, Key::Z) || key(Modifiers::COMMAND, Key::Y) {
+            self.step_history(false);
+        }
+        if key(Modifiers::COMMAND, Key::Z) {
+            self.step_history(true);
+        }
+        if key(shift, Key::S) {
+            self.save(true);
+        }
+        if key(Modifiers::COMMAND, Key::S) {
+            self.save(false);
+        }
+        if key(Modifiers::COMMAND, Key::N) {
+            self.new_song();
+        }
+        if key(Modifiers::COMMAND, Key::O) {
+            self.open_dialog(ctx);
+        }
+        if key(Modifiers::COMMAND, Key::I) {
+            self.import_audio(ctx);
+        }
+        if key(Modifiers::COMMAND, Key::D) {
+            self.duplicate_clip();
+        }
+        if key(Modifiers::COMMAND, Key::Comma) {
+            self.preferences = Some(prefs::Tab::Audio);
+        }
+        if key(Modifiers::NONE, Key::Delete) || key(Modifiers::NONE, Key::Backspace) {
+            self.delete_clip();
+        }
+        if key(Modifiers::NONE, Key::Home) {
+            self.engine.seek(0.0);
+            self.scroll_seconds = 0.0;
+        }
+        if key(Modifiers::NONE, Key::M) {
+            self.settings.show_mixer = !self.settings.show_mixer;
+            self.save_settings();
+        }
+        if key(Modifiers::NONE, Key::G) {
+            self.settings.snap =
+                if self.settings.snap == config::Snap::Off { config::Snap::Beat } else { config::Snap::Off };
+            self.save_settings();
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if self.engine.failed() || !self.engine.has_device() {
+                ui.colored_label(Color32::LIGHT_RED, "Sin salida de audio");
+                if ui.button("Reconectar").clicked() {
+                    self.connect_audio();
+                }
+            } else {
+                let buffer = self.engine.buffer.map_or("búfer automático".into(), |n| format!("búfer {n}"));
+                ui.weak(format!(
+                    "{}  |  {} canales  |  {} Hz  |  {buffer}",
+                    self.engine.device_name, self.engine.channels, self.engine.rate
+                ));
+            }
+            let missing = self.missing_outputs();
+            if !missing.is_empty() {
+                ui.separator();
+                ui.colored_label(
+                    Color32::LIGHT_RED,
+                    format!("Silenciado: {} usa canales que esta salida no tiene", missing.join(", ")),
+                );
+            }
+            if !self.status.is_empty() {
+                ui.separator();
+                ui.label(&self.status);
+            }
+        });
+    }
+}
+
+fn time_text(seconds: f64) -> String {
+    let tenths = (seconds.max(0.0) * 10.0) as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+/// Compás y tiempo, contando desde 1.
+fn bar_text(seconds: f64, bpm: f64, beats_per_bar: u32) -> String {
+    let beat = (seconds.max(0.0) * bpm / 60.0 + 1e-6) as u64;
+    format!("{}.{}", beat / beats_per_bar as u64 + 1, beat % beats_per_bar as u64 + 1)
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.receive(&ctx);
+        self.update_levels(ctx.input(|i| i.stable_dt).min(0.1));
+
+        if self.engine.take_finished() && self.live && self.settings.live_auto_next {
+            let next = self.selected_song.map(|i| i + 1).filter(|i| *i < self.settings.setlist.len());
+            if let Some(next) = next {
+                self.select_song(next, &ctx);
+            }
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.may_discard() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        self.shortcuts(&ctx);
+        let title = format!("{}{} - Aukin DAW", self.current.song.name, if self.dirty() { " *" } else { "" });
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+
+        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if self.live {
+            egui::Panel::left("setlist").default_size(320.0).show(ui, |ui| self.setlist_panel(ui));
+            egui::CentralPanel::default().show(ui, |ui| self.live_view(ui));
+        } else {
+            egui::Panel::top("transport").show(ui, |ui| self.transport(ui));
+            if self.settings.show_mixer {
+                egui::Panel::bottom("mixer").exact_size(mixer::HEIGHT).show(ui, |ui| self.mixer(ui));
+            }
+            let frame = egui::Frame::new().fill(theme::BACKGROUND);
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| self.timeline(ui));
+        }
+        self.preferences_window(&ctx);
+        self.record_history(&ctx);
+
+        if std::mem::take(&mut self.remix) {
+            let mix = Mix::build(
+                &self.current.song,
+                &self.current.assets,
+                &self.routes(),
+                self.engine.rate,
+                self.engine.channels,
+            );
+            self.engine.set_mix(mix);
+            ctx.request_repaint();
+        }
+        let metering = self.track_levels.iter().chain(&self.output_levels).any(|l| *l > 0.002);
+        if self.engine.playing() || self.engine.test_channel() > 0 || metering {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+}
