@@ -32,11 +32,12 @@ impl App {
                 ui.weak("Salidas");
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    for channel in 0..outputs.min(METERS) {
+                    let levels = self.output_levels.iter().copied().take(outputs.min(METERS));
+                    for (channel, level) in levels.enumerate() {
                         ui.vertical(|ui| {
                             let (rect, _) =
                                 ui.allocate_exact_size(vec2(14.0, 165.0), Sense::hover());
-                            theme::meter(ui.painter(), rect, self.output_levels[channel]);
+                            theme::meter(ui.painter(), rect, level);
                             ui.label(RichText::new((channel + 1).to_string()).small());
                         });
                     }
