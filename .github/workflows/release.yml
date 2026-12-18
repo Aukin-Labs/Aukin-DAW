@@ -1,0 +1,92 @@
+name: Release
+
+# Se publica al subir una etiqueta vX.Y.Z (debe coincidir con la versión de Cargo.toml),
+# o a mano desde la pestaña Actions para probar: en ese caso solo deja los archivos como artefactos.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Instalador y ZIP para Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Versión
+        id: version
+        shell: pwsh
+        run: |
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME.TrimStart('v')
+            if ($tag -ne $cargo) { throw "La etiqueta $env:GITHUB_REF_NAME no coincide con la versión de Cargo.toml ($cargo)" }
+          }
+          "version=$cargo" >> $env:GITHUB_OUTPUT
+
+      - name: Pruebas
+        run: cargo test --locked
+
+      - name: Compilar
+        run: cargo build --release --locked
+
+      - name: Instalar Inno Setup si falta
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Instalador
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc /Qp "/DAppVersion=${{ steps.version.outputs.version }}" installer\aukin-daw.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup falló ($LASTEXITCODE)" }
+
+      - name: ZIP portátil
+        shell: pwsh
+        run: |
+          $name = "Aukin-DAW-${{ steps.version.outputs.version }}-windows-portable"
+          New-Item -ItemType Directory -Force "dist\$name" | Out-Null
+          Copy-Item target\release\aukin-daw.exe, target\release\aukinctl.exe, target\release\aukin-mcp.exe, README.md "dist\$name"
+          Compress-Archive -Path "dist\$name\*" -DestinationPath "dist\$name.zip"
+          Remove-Item "dist\$name" -Recurse
+
+      - name: Sumas SHA-256
+        shell: pwsh
+        run: |
+          Set-Location dist
+          Get-ChildItem *.exe, *.zip | ForEach-Object {
+            "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aukin-daw-windows
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publicar el release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $flags = @()
+          if ($env:GITHUB_REF_NAME -match '-') { $flags += '--prerelease' }
+          gh release create $env:GITHUB_REF_NAME dist/* --title "Aukin DAW $env:GITHUB_REF_NAME" --generate-notes @flags
