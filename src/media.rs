@@ -28,15 +28,23 @@ pub struct Asset {
 
 impl Asset {
     pub fn load(bytes: Arc<Vec<u8>>, file_name: &str, target_rate: u32) -> Result<Self> {
-        let (frames, source_rate) =
-            decode(bytes.clone(), file_name).with_context(|| format!("No se pudo leer {file_name}"))?;
+        let (frames, source_rate) = decode(bytes.clone(), file_name)
+            .with_context(|| format!("No se pudo leer {file_name}"))?;
         let frames = resample(frames, source_rate, target_rate);
         let per_peak = (target_rate as usize / PEAKS_PER_SECOND).max(1);
         let peaks = frames
             .chunks(per_peak)
-            .map(|c| c.iter().fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs())))
+            .map(|c| {
+                c.iter()
+                    .fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()))
+            })
             .collect();
-        Ok(Self { bytes, frames: Arc::new(frames), rate: target_rate, peaks: Arc::new(peaks) })
+        Ok(Self {
+            bytes,
+            frames: Arc::new(frames),
+            rate: target_rate,
+            peaks: Arc::new(peaks),
+        })
     }
 
     pub fn seconds(&self) -> f64 {
@@ -53,7 +61,10 @@ impl AsRef<[u8]> for SharedBytes {
 }
 
 fn decode(bytes: Arc<Vec<u8>>, file_name: &str) -> Result<(Vec<[f32; 2]>, u32)> {
-    let source = MediaSourceStream::new(Box::new(Cursor::new(SharedBytes(bytes))), Default::default());
+    let source = MediaSourceStream::new(
+        Box::new(Cursor::new(SharedBytes(bytes))),
+        Default::default(),
+    );
     let mut hint = Hint::new();
     if let Some(ext) = Path::new(file_name).extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
@@ -64,10 +75,16 @@ fn decode(bytes: Arc<Vec<u8>>, file_name: &str) -> Result<(Vec<[f32; 2]>, u32)> 
         FormatOptions::default(),
         MetadataOptions::default(),
     )?;
-    let track = format.default_track(TrackType::Audio).context("sin pista de audio")?;
-    let params = track.codec_params.as_ref().and_then(|p| p.audio()).context("códec desconocido")?;
-    let mut decoder =
-        symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default())?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .context("sin pista de audio")?;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .context("códec desconocido")?;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())?;
     let track_id = track.id;
 
     let mut frames = Vec::new();

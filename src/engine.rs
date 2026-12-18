@@ -19,11 +19,18 @@ use crate::model::Song;
 pub struct Output {
     pub first: usize,
     pub stereo: bool,
+    /// Retraso extra de esta salida, para alinearla con las demás.
+    #[serde(default)]
+    pub delay_ms: f32,
 }
 
 impl Default for Output {
     fn default() -> Self {
-        Self { first: 0, stereo: true }
+        Self {
+            first: 0,
+            stereo: true,
+            delay_ms: 0.0,
+        }
     }
 }
 
@@ -44,13 +51,21 @@ impl Output {
 /// Medidores disponibles para pistas y para canales de salida.
 pub const METERS: usize = 64;
 
+/// Tramo de un audio colocado en la línea de tiempo.
+struct MixClip {
+    start: u64,
+    frames: Frames,
+    from: usize,
+    to: usize,
+}
+
 struct MixTrack {
     /// Posición de la pista en la canción, para su medidor.
     index: usize,
     left: f32,
     right: f32,
     output: Output,
-    clips: Vec<(u64, Frames)>,
+    clips: Vec<MixClip>,
 }
 
 #[derive(Default)]
@@ -70,18 +85,28 @@ impl Mix {
         let any_solo = song.tracks.iter().any(|t| t.solo);
         let mut mix = Mix::default();
         for (index, track) in song.tracks.iter().enumerate() {
-            let clips: Vec<(u64, Frames)> = track
+            let output = routes.get(&track.bus).copied().unwrap_or_default();
+            let delay = (output.delay_ms.max(0.0) as f64 / 1000.0 * rate as f64) as u64;
+            let clips: Vec<MixClip> = track
                 .clips
                 .iter()
                 .filter_map(|c| {
                     let asset = assets.get(&c.asset)?;
-                    Some(((c.start.max(0.0) * rate as f64).round() as u64, asset.frames.clone()))
+                    let from = ((c.offset * rate as f64) as usize).min(asset.frames.len());
+                    let to = (from + (c.duration(asset.seconds()) * rate as f64) as usize)
+                        .min(asset.frames.len());
+                    let start = (c.start.max(0.0) * rate as f64).round() as u64 + delay;
+                    Some(MixClip {
+                        start,
+                        frames: asset.frames.clone(),
+                        from,
+                        to,
+                    })
                 })
                 .collect();
-            for (start, frames) in &clips {
-                mix.end = mix.end.max(start + frames.len() as u64);
+            for clip in &clips {
+                mix.end = mix.end.max(clip.start + (clip.to - clip.from) as u64);
             }
-            let output = routes.get(&track.bus).copied().unwrap_or_default();
             // Si la salida asignada no existe en este equipo se silencia: mandar
             // el click a las principales sería peor que no oírlo.
             let audible = !track.mute && (!any_solo || track.solo) && output.fits(channels);
@@ -106,13 +131,15 @@ impl Mix {
             if !track.output.fits(channels) {
                 continue;
             }
-            for (start, data) in &track.clips {
-                let from = pos.max(*start);
-                let to = (pos + frames).min(start + data.len() as u64);
+            for clip in &track.clips {
+                let start = clip.start;
+                let from = pos.max(start);
+                let to = (pos + frames).min(start + (clip.to - clip.from) as u64);
                 if from >= to {
                     continue;
                 }
-                let source = &data[(from - start) as usize..(to - start) as usize];
+                let base = clip.from + (from - start) as usize;
+                let source = &clip.frames[base..base + (to - from) as usize];
                 let target = &mut out[(from - pos) as usize * channels..];
                 for (frame, sample) in target.chunks_exact_mut(channels).zip(source) {
                     let (l, r) = (sample[0] * track.left, sample[1] * track.right);
@@ -153,6 +180,11 @@ struct Shared {
     failed: AtomicBool,
     /// La canción llegó sola al final.
     finished: AtomicBool,
+    /// Zona de repetición en cuadros; vacía si `loop_end <= loop_start`.
+    loop_start: AtomicU64,
+    loop_end: AtomicU64,
+    /// Latencia estimada de la salida, en microsegundos.
+    latency_us: AtomicU32,
     track_peaks: [AtomicU32; METERS],
     output_peaks: [AtomicU32; METERS],
 }
@@ -170,17 +202,27 @@ pub struct Engine {
 }
 
 pub fn device_names() -> Vec<String> {
-    let Ok(devices) = cpal::default_host().output_devices() else { return Vec::new() };
-    devices.filter_map(|d| Some(d.description().ok()?.name().to_string())).collect()
+    let Ok(devices) = cpal::default_host().output_devices() else {
+        return Vec::new();
+    };
+    devices
+        .filter_map(|d| Some(d.description().ok()?.name().to_string()))
+        .collect()
 }
 
 /// (nombre, canales, frecuencia) de cada salida, para diagnóstico.
 pub fn describe_devices() -> Vec<(String, u16, u32)> {
-    let Ok(devices) = cpal::default_host().output_devices() else { return Vec::new() };
+    let Ok(devices) = cpal::default_host().output_devices() else {
+        return Vec::new();
+    };
     devices
         .filter_map(|d| {
             let config = d.default_output_config().ok()?;
-            Some((d.description().ok()?.name().to_string(), config.channels(), config.sample_rate()))
+            Some((
+                d.description().ok()?.name().to_string(),
+                config.channels(),
+                config.sample_rate(),
+            ))
         })
         .collect()
 }
@@ -197,6 +239,9 @@ impl Engine {
                 test_channel: AtomicUsize::new(0),
                 failed: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
+                loop_start: AtomicU64::new(0),
+                loop_end: AtomicU64::new(0),
+                latency_us: AtomicU32::new(0),
                 track_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
                 output_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             }),
@@ -217,7 +262,9 @@ impl Engine {
                 .ok()?
                 .find(|d| d.description().is_ok_and(|desc| desc.name() == name))
         });
-        let device = named.or_else(|| host.default_output_device()).context("No hay salida de audio")?;
+        let device = named
+            .or_else(|| host.default_output_device())
+            .context("No hay salida de audio")?;
         let supported = device.default_output_config()?;
 
         let mut engine = Self::silent();
@@ -310,6 +357,23 @@ impl Engine {
         self.shared.finished.swap(false, Relaxed)
     }
 
+    /// `None` desactiva la repetición.
+    pub fn set_loop(&self, region: Option<(f64, f64)>) {
+        let (start, end) = region.map_or((0, 0), |(a, b)| {
+            (
+                (a.max(0.0) * self.rate as f64) as u64,
+                (b.max(0.0) * self.rate as f64) as u64,
+            )
+        });
+        self.shared.loop_start.store(start, Relaxed);
+        self.shared.loop_end.store(end, Relaxed);
+    }
+
+    /// Latencia de salida que informa el dispositivo, en milisegundos (0 si no la da).
+    pub fn latency_ms(&self) -> f32 {
+        self.shared.latency_us.load(Relaxed) as f32 / 1000.0
+    }
+
     pub fn test_channel(&self) -> usize {
         self.shared.test_channel.load(Relaxed)
     }
@@ -319,7 +383,42 @@ impl Engine {
     }
 }
 
-fn build<T>(device: &cpal::Device, config: StreamConfig, shared: Arc<Shared>) -> Result<cpal::Stream>
+/// Mezcla un bloque desde `position`, volviendo a `region.0` al llegar a `region.1`.
+/// Devuelve la posición donde sigue la reproducción.
+pub fn render_block(
+    mix: &Mix,
+    mut position: u64,
+    region: Option<(u64, u64)>,
+    channels: usize,
+    buffer: &mut [f32],
+    meters: &[AtomicU32],
+) -> u64 {
+    let total = buffer.len() / channels;
+    let mut done = 0;
+    while done < total {
+        let mut chunk = total - done;
+        // Solo se repite si el cursor está dentro de la zona: si ya la pasó, sigue de largo.
+        let wrap = region.filter(|(_, end)| position < *end && (end - position) as usize <= chunk);
+        if let Some((_, end)) = wrap {
+            chunk = (end - position) as usize;
+        }
+        mix.render(
+            position,
+            channels,
+            &mut buffer[done * channels..(done + chunk) * channels],
+            meters,
+        );
+        done += chunk;
+        position = wrap.map_or(position + chunk as u64, |(start, _)| start);
+    }
+    position
+}
+
+fn build<T>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    shared: Arc<Shared>,
+) -> Result<cpal::Stream>
 where
     T: SizedSample + FromSample<f32>,
 {
@@ -335,7 +434,12 @@ where
 
     let stream = device.build_output_stream(
         config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+        move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+            let timestamp = info.timestamp();
+            let latency = timestamp.playback.duration_since(timestamp.callback);
+            shared
+                .latency_us
+                .store(latency.as_micros().min(u32::MAX as u128) as u32, Relaxed);
             buffer.clear();
             buffer.resize(data.len(), 0.0);
 
@@ -347,12 +451,23 @@ where
             let playing = shared.playing.load(Relaxed);
             if playing || level > 0.0 {
                 let mix = shared.mix.load();
-                mix.render(position, channels, &mut buffer, &shared.track_peaks);
+                let (loop_start, loop_end) = (
+                    shared.loop_start.load(Relaxed),
+                    shared.loop_end.load(Relaxed),
+                );
+                let region = (playing && loop_end > loop_start).then_some((loop_start, loop_end));
+                position = render_block(
+                    &mix,
+                    position,
+                    region,
+                    channels,
+                    &mut buffer,
+                    &shared.track_peaks,
+                );
                 for frame in buffer.chunks_exact_mut(channels) {
                     level = (level + if playing { ramp } else { -ramp }).clamp(0.0, 1.0);
                     frame.iter_mut().for_each(|s| *s *= level);
                 }
-                position += (data.len() / channels) as u64;
                 if playing && position >= mix.end {
                     shared.playing.store(false, Relaxed);
                     shared.finished.store(true, Relaxed);
@@ -384,7 +499,10 @@ where
             }
         },
         move |error: cpal::Error| {
-            if !matches!(error.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied) {
+            if !matches!(
+                error.kind(),
+                cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied
+            ) {
                 errors.failed.store(true, Relaxed);
                 errors.playing.store(false, Relaxed);
             }

@@ -1,5 +1,6 @@
 //! Núcleo sin interfaz: modelo, formato de archivo, audio. Se reutilizará en Android.
 
+pub mod control;
 pub mod engine;
 pub mod media;
 pub mod model;

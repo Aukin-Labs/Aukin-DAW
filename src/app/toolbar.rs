@@ -7,7 +7,9 @@ use super::theme::{self, Icon};
 use super::{App, bar_text, prefs, time_text};
 
 fn item(ui: &mut egui::Ui, enabled: bool, text: &str, shortcut: &str) -> bool {
-    let clicked = ui.add_enabled(enabled, Button::new(text).shortcut_text(shortcut)).clicked();
+    let clicked = ui
+        .add_enabled(enabled, Button::new(text).shortcut_text(shortcut))
+        .clicked();
     if clicked {
         ui.close();
     }
@@ -37,11 +39,19 @@ impl App {
                 if item(ui, edit, "Importar audio…", "Ctrl+I") {
                     self.import_audio(&ctx);
                 }
+                if item(ui, edit, "Abrir copia de respaldo…", "") {
+                    self.open_backup(&ctx);
+                }
                 ui.separator();
                 if item(ui, true, "Importar playlist…", "") {
                     self.import_setlist();
                 }
-                if item(ui, !self.settings.setlist.is_empty(), "Exportar playlist…", "") {
+                if item(
+                    ui,
+                    !self.settings.setlist.is_empty(),
+                    "Exportar playlist…",
+                    "",
+                ) {
                     self.export_setlist();
                 }
                 ui.separator();
@@ -57,6 +67,23 @@ impl App {
                     self.step_history(false);
                 }
                 ui.separator();
+                if item(ui, edit, "Dividir en el cursor", "S") {
+                    self.split_at_cursor();
+                }
+                if item(ui, edit, "Agregar marcador", "K") {
+                    let position = self.engine.position();
+                    self.add_marker(position);
+                }
+                if item(
+                    ui,
+                    edit && self.current.song.loop_region.is_some(),
+                    "Quitar el bucle",
+                    "",
+                ) {
+                    self.current.song.loop_region = None;
+                    self.loop_on = false;
+                }
+                ui.separator();
                 if item(ui, clip, "Duplicar clip", "Ctrl+D") {
                     self.duplicate_clip();
                 }
@@ -69,17 +96,49 @@ impl App {
                 }
             });
             ui.menu_button("Ver", |ui| {
-                let mut changed = ui.checkbox(&mut self.settings.show_mixer, "Mezclador (M)").changed();
-                changed |= ui.checkbox(&mut self.settings.follow_playhead, "Seguir el cursor").changed();
-                ui.separator();
-                changed |= ui
-                    .radio_value(&mut self.settings.time_display, TimeDisplay::Bars, "Compases")
+                let mut changed = ui
+                    .checkbox(&mut self.settings.show_mixer, "Mezclador (M)")
                     .changed();
                 changed |= ui
-                    .radio_value(&mut self.settings.time_display, TimeDisplay::Time, "Minutos y segundos")
+                    .checkbox(&mut self.settings.follow_playhead, "Seguir el cursor")
+                    .changed();
+                ui.separator();
+                changed |= ui
+                    .radio_value(
+                        &mut self.settings.time_display,
+                        TimeDisplay::Bars,
+                        "Compases",
+                    )
+                    .changed();
+                changed |= ui
+                    .radio_value(
+                        &mut self.settings.time_display,
+                        TimeDisplay::Time,
+                        "Minutos y segundos",
+                    )
                     .changed();
                 if changed {
                     self.save_settings();
+                }
+                ui.separator();
+                if item(ui, edit, "Acercar la línea de tiempo", "+") {
+                    self.zoom_by(1.25);
+                }
+                if item(ui, edit, "Alejar la línea de tiempo", "−") {
+                    self.zoom_by(0.8);
+                }
+                if item(ui, edit, "Ver toda la canción", "F") {
+                    self.zoom_to_fit();
+                }
+                ui.separator();
+                if item(ui, true, "Interfaz más grande", "Ctrl +") {
+                    self.step_ui_scale(&ctx, 1);
+                }
+                if item(ui, true, "Interfaz más pequeña", "Ctrl −") {
+                    self.step_ui_scale(&ctx, -1);
+                }
+                if item(ui, true, "Tamaño normal de la interfaz", "Ctrl 0") {
+                    self.set_ui_scale(&ctx, 1.0);
                 }
                 ui.separator();
                 if item(ui, true, "Pantalla completa", "F11") {
@@ -95,10 +154,16 @@ impl App {
             });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.selectable_label(self.live, RichText::new("  EN VIVO  ").strong()).clicked() {
+                if ui
+                    .selectable_label(self.live, RichText::new("  EN VIVO  ").strong())
+                    .clicked()
+                {
                     self.set_live(&ctx, true);
                 }
-                if ui.selectable_label(!self.live, RichText::new("  EDITAR  ").strong()).clicked() {
+                if ui
+                    .selectable_label(!self.live, RichText::new("  EDITAR  ").strong())
+                    .clicked()
+                {
                     self.set_live(&ctx, false);
                 }
             });
@@ -110,59 +175,133 @@ impl App {
         ui.horizontal(|ui| {
             let size = vec2(40.0, 30.0);
             let white = egui::Color32::from_gray(225);
-            if theme::icon_button(ui, Icon::Previous, size, white, true, "Ir al inicio (Inicio)").clicked() {
+            if theme::icon_button(
+                ui,
+                Icon::Previous,
+                size,
+                white,
+                true,
+                "Ir al inicio (Inicio)",
+            )
+            .clicked()
+            {
                 self.engine.seek(0.0);
                 self.scroll_seconds = 0.0;
             }
-            let (icon, color) =
-                if self.engine.playing() { (Icon::Pause, theme::ACCENT) } else { (Icon::Play, theme::PLAY) };
-            if theme::icon_button(ui, icon, size, color, true, "Reproducir o pausar (Espacio)").clicked() {
+            let (icon, color) = if self.engine.playing() {
+                (Icon::Pause, theme::ACCENT)
+            } else {
+                (Icon::Play, theme::PLAY)
+            };
+            if theme::icon_button(ui, icon, size, color, true, "Reproducir o pausar (Espacio)")
+                .clicked()
+            {
                 self.toggle_play();
             }
             if theme::icon_button(ui, Icon::Stop, size, white, true, "Detener").clicked() {
                 self.engine.stop();
             }
 
+            let has_loop = self.current.song.loop_region.is_some();
+            let hint = if has_loop {
+                "Repetir la zona (L)"
+            } else {
+                "Arrastra con el botón derecho sobre la regla para definirla"
+            };
+            if ui
+                .add_enabled(has_loop, egui::Button::selectable(self.loop_on, "Bucle"))
+                .on_hover_text(hint)
+                .clicked()
+            {
+                self.toggle_loop();
+            }
+
             ui.separator();
             let position = self.engine.position();
             let (bpm, beats) = (self.current.song.bpm, self.current.song.beats_per_bar);
-            egui::Frame::new().fill(theme::LCD).corner_radius(4.0).inner_margin(vec2(10.0, 3.0)).show(ui, |ui| {
-                let lcd = |text: String| RichText::new(text).monospace().size(20.0).color(theme::LCD_TEXT);
-                ui.add_sized([74.0, 24.0], egui::Label::new(lcd(bar_text(position, bpm, beats))));
-                ui.separator();
-                ui.add_sized([90.0, 24.0], egui::Label::new(lcd(time_text(position))));
-            });
+            egui::Frame::new()
+                .fill(theme::LCD)
+                .corner_radius(4.0)
+                .inner_margin(vec2(10.0, 3.0))
+                .show(ui, |ui| {
+                    let lcd = |text: String| {
+                        RichText::new(text)
+                            .monospace()
+                            .size(20.0)
+                            .color(theme::LCD_TEXT)
+                    };
+                    ui.add_sized(
+                        [74.0, 24.0],
+                        egui::Label::new(lcd(bar_text(position, bpm, beats))),
+                    );
+                    ui.separator();
+                    ui.add_sized([90.0, 24.0], egui::Label::new(lcd(time_text(position))));
+                });
 
             ui.separator();
             ui.label("Tempo");
-            let tempo = egui::DragValue::new(&mut self.current.song.bpm).range(30.0..=300.0).speed(0.25).suffix(" BPM");
-            ui.add(tempo).on_hover_text("Arrastra o haz doble clic para escribir");
+            let tempo = egui::DragValue::new(&mut self.current.song.bpm)
+                .range(30.0..=300.0)
+                .speed(0.25)
+                .suffix(" BPM");
+            ui.add(tempo)
+                .on_hover_text("Arrastra o haz doble clic para escribir");
             ui.label("Compás");
-            ui.add(egui::DragValue::new(&mut self.current.song.beats_per_bar).range(1..=12).speed(0.05).suffix("/4"));
+            ui.add(
+                egui::DragValue::new(&mut self.current.song.beats_per_bar)
+                    .range(1..=12)
+                    .speed(0.05)
+                    .suffix("/4"),
+            );
 
             ui.separator();
             ui.label("Imán");
             let before = self.settings.snap;
-            egui::ComboBox::from_id_salt("snap").selected_text(self.settings.snap.label()).show_ui(ui, |ui| {
-                for snap in Snap::ALL {
-                    ui.selectable_value(&mut self.settings.snap, snap, snap.label());
-                }
-            });
+            egui::ComboBox::from_id_salt("snap")
+                .selected_text(self.settings.snap.label())
+                .show_ui(ui, |ui| {
+                    for snap in Snap::ALL {
+                        ui.selectable_value(&mut self.settings.snap, snap, snap.label());
+                    }
+                });
             if self.settings.snap != before {
                 self.save_settings();
             }
 
             ui.separator();
             ui.label("Zoom");
-            ui.add(egui::Slider::new(&mut self.zoom, 2.0..=400.0).logarithmic(true).show_value(false))
-                .on_hover_text("También con Ctrl + rueda");
+            if ui.small_button("−").on_hover_text("Alejar (−)").clicked() {
+                self.zoom_by(0.8);
+            }
+            ui.add(
+                egui::Slider::new(&mut self.zoom, Self::ZOOM_RANGE)
+                    .logarithmic(true)
+                    .show_value(false),
+            )
+            .on_hover_text("También con Ctrl + rueda");
+            if ui.small_button("+").on_hover_text("Acercar (+)").clicked() {
+                self.zoom_by(1.25);
+            }
+            if ui
+                .small_button("Todo")
+                .on_hover_text("Ver toda la canción (F)")
+                .clicked()
+            {
+                self.zoom_to_fit();
+            }
 
             ui.separator();
-            if ui.add_enabled(!self.importing, Button::new("+ Audio")).clicked() {
+            if ui
+                .add_enabled(!self.importing, Button::new("+ Audio"))
+                .clicked()
+            {
                 let ctx = ui.ctx().clone();
                 self.import_audio(&ctx);
             }
-            if ui.selectable_label(self.settings.show_mixer, "Mezclador").clicked() {
+            if ui
+                .selectable_label(self.settings.show_mixer, "Mezclador")
+                .clicked()
+            {
                 self.settings.show_mixer = !self.settings.show_mixer;
                 self.save_settings();
             }

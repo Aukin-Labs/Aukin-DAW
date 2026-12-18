@@ -1,11 +1,14 @@
 //! Estado de la aplicación y acciones. Cada vista vive en su módulo.
 
+mod backup;
 mod config;
+mod edit_api;
 #[cfg(test)]
 mod interaction_tests;
 mod live;
 mod mixer;
 mod prefs;
+mod remote;
 mod theme;
 mod timeline;
 mod toolbar;
@@ -14,7 +17,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
+use aukin_daw::control::{self, Action, Api, Call, MidiLink, Trigger};
 use aukin_daw::engine::{self, Engine, METERS, Mix, Output};
 use aukin_daw::media::Asset;
 use aukin_daw::model::{AssetInfo, Clip, Song, Track};
@@ -33,7 +38,10 @@ struct Loaded {
 
 impl Loaded {
     fn empty() -> Self {
-        Self { song: Song::default(), assets: HashMap::new() }
+        Self {
+            song: Song::default(),
+            assets: HashMap::new(),
+        }
     }
 }
 
@@ -69,11 +77,32 @@ pub struct App {
 
     /// Píxeles por segundo.
     zoom: f32,
+    /// Ancho en píxeles de la zona de pistas, para acercar y ajustar.
+    view_width: f32,
     scroll_seconds: f64,
     selected_clip: Option<(usize, usize)>,
     drag: Option<timeline::Drag>,
+    /// Marcador que se está arrastrando: (posición, tiempo original).
+    marker_drag: Option<(usize, f64)>,
+    /// Bucle encendido en esta sesión (no se guarda con la canción).
+    loop_on: bool,
     track_levels: [f32; METERS],
     output_levels: [f32; METERS],
+
+    midi: Option<MidiLink>,
+    midi_tx: Sender<Trigger>,
+    midi_rx: Receiver<Trigger>,
+    midi_ports: Vec<String>,
+    learning: Option<Action>,
+    last_midi: Option<(Trigger, Instant)>,
+    api: Option<(Api, Receiver<Call>)>,
+    /// Puerto pedido con `--control`; manda sobre los ajustes.
+    cli_api: Option<u16>,
+    backed_up: Song,
+    last_backup: Instant,
+    /// Canciones de la playlist cuyo archivo no está, y cuándo se revisó.
+    missing_songs: Vec<bool>,
+    missing_checked: Instant,
 
     preferences: Option<prefs::Tab>,
     status: String,
@@ -89,6 +118,14 @@ impl App {
         let settings = Settings::load();
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let (sender, receiver) = channel();
+        let (midi_tx, midi_rx) = channel();
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        let cli_api = args.iter().find_map(|a| {
+            let a = a.to_string_lossy();
+            (a == "--control")
+                .then_some(control::DEFAULT_PORT)
+                .or_else(|| a.strip_prefix("--control=")?.parse().ok())
+        });
         let mut app = Self {
             engine: Engine::silent(),
             settings,
@@ -108,11 +145,26 @@ impl App {
             sender,
             receiver,
             zoom: 24.0,
+            view_width: 800.0,
             scroll_seconds: 0.0,
             selected_clip: None,
             drag: None,
+            marker_drag: None,
+            loop_on: false,
             track_levels: [0.0; METERS],
             output_levels: [0.0; METERS],
+            midi: None,
+            midi_tx,
+            midi_rx,
+            midi_ports: Vec::new(),
+            learning: None,
+            last_midi: None,
+            api: None,
+            cli_api,
+            backed_up: Song::default(),
+            last_backup: Instant::now(),
+            missing_songs: Vec::new(),
+            missing_checked: Instant::now(),
             preferences: None,
             status: String::new(),
             remix: true,
@@ -122,12 +174,23 @@ impl App {
         app.connect_audio();
 
         // `aukin-daw cancion.aukin` abre esa canción; si no, la última usada.
-        let argument = std::env::args_os().nth(1).map(PathBuf::from);
-        let last = app.settings.last_song.clone().filter(|p| app.settings.reopen_last && p.exists());
+        let argument = args
+            .iter()
+            .find(|a| !a.to_string_lossy().starts_with("--"))
+            .map(PathBuf::from);
+        let last = app
+            .settings
+            .last_song
+            .clone()
+            .filter(|p| app.settings.reopen_last && p.exists());
         if let Some(path) = argument.or(last) {
             app.selected_song = app.settings.setlist.iter().position(|s| *s == path);
             app.open_song(path, &cc.egui_ctx);
         }
+        app.midi_ports = control::midi_ports();
+        app.connect_midi(&cc.egui_ctx);
+        app.start_api(&cc.egui_ctx);
+        app.check_recovery();
         // Atajos para revisar las vistas sin usar el ratón (solo en desarrollo).
         if cfg!(debug_assertions) {
             match std::env::var("AUKIN_VIEW").as_deref() {
@@ -153,8 +216,13 @@ impl App {
         if self.engine.rate != old_rate {
             self.preload = None;
             let rate = self.engine.rate;
-            let names: HashMap<u32, String> =
-                self.current.song.assets.iter().map(|a| (a.id, a.file_name.clone())).collect();
+            let names: HashMap<u32, String> = self
+                .current
+                .song
+                .assets
+                .iter()
+                .map(|a| (a.id, a.file_name.clone()))
+                .collect();
             for (id, asset) in &mut self.current.assets {
                 let name = names.get(id).map(String::as_str).unwrap_or("");
                 match Asset::load(asset.bytes.clone(), name, rate) {
@@ -167,7 +235,11 @@ impl App {
     }
 
     fn routes(&self) -> HashMap<String, Output> {
-        self.settings.routes.get(&self.engine.device_name).cloned().unwrap_or_default()
+        self.settings
+            .routes
+            .get(&self.engine.device_name)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn missing_outputs(&self) -> Vec<String> {
@@ -177,7 +249,13 @@ impl App {
             .song
             .tracks
             .iter()
-            .filter(|t| !routes.get(&t.bus).copied().unwrap_or_default().fits(self.engine.channels))
+            .filter(|t| {
+                !routes
+                    .get(&t.bus)
+                    .copied()
+                    .unwrap_or_default()
+                    .fits(self.engine.channels)
+            })
             .map(|t| t.bus.clone())
             .collect();
         missing.sort();
@@ -230,7 +308,10 @@ impl App {
     fn record_history(&mut self, ctx: &egui::Context) {
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
         if !busy && self.current.song != self.committed {
-            self.undo.push(std::mem::replace(&mut self.committed, self.current.song.clone()));
+            self.undo.push(std::mem::replace(
+                &mut self.committed,
+                self.current.song.clone(),
+            ));
             if self.undo.len() > UNDO_LIMIT {
                 self.undo.remove(0);
             }
@@ -239,7 +320,11 @@ impl App {
     }
 
     fn step_history(&mut self, back: bool) {
-        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let (from, to) = if back {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
         if let Some(song) = from.pop() {
             to.push(std::mem::replace(&mut self.current.song, song));
             self.committed = self.current.song.clone();
@@ -252,22 +337,32 @@ impl App {
     // ---- Edición ----
 
     fn delete_clip(&mut self) {
-        if let Some((track, clip)) = self.selected_clip.take() {
-            if let Some(track) = self.current.song.tracks.get_mut(track) {
-                if clip < track.clips.len() {
-                    track.clips.remove(clip);
-                    self.remix = true;
-                }
-            }
+        if let Some((track, clip)) = self.selected_clip.take()
+            && let Some(track) = self.current.song.tracks.get_mut(track)
+            && clip < track.clips.len()
+        {
+            track.clips.remove(clip);
+            self.remix = true;
         }
     }
 
     fn duplicate_clip(&mut self) {
-        let Some((t, c)) = self.selected_clip else { return };
-        let Some(track) = self.current.song.tracks.get_mut(t) else { return };
-        let Some(clip) = track.clips.get(c).copied() else { return };
-        let Some(asset) = self.current.assets.get(&clip.asset) else { return };
-        track.clips.push(Clip { start: clip.start + asset.seconds(), ..clip });
+        let Some((t, c)) = self.selected_clip else {
+            return;
+        };
+        let Some(track) = self.current.song.tracks.get_mut(t) else {
+            return;
+        };
+        let Some(clip) = track.clips.get(c).copied() else {
+            return;
+        };
+        let Some(asset) = self.current.assets.get(&clip.asset) else {
+            return;
+        };
+        track.clips.push(Clip {
+            start: clip.start + clip.duration(asset.seconds()),
+            ..clip
+        });
         self.selected_clip = Some((t, track.clips.len() - 1));
         self.remix = true;
     }
@@ -285,6 +380,8 @@ impl App {
     }
 
     fn set_song(&mut self, loaded: Loaded, path: Option<PathBuf>) {
+        // Una copia de respaldo no se sobrescribe: al guardar se pide un nombre.
+        let path = path.filter(|p| !p.starts_with(config::backup_dir()));
         self.engine.stop();
         self.saved = loaded.song.clone();
         self.committed = loaded.song.clone();
@@ -293,6 +390,9 @@ impl App {
         self.redo.clear();
         self.selected_clip = None;
         self.drag = None;
+        self.marker_drag = None;
+        self.loop_on = false;
+        self.backed_up = self.saved.clone();
         self.scroll_seconds = 0.0;
         self.remix = true;
         if path.is_some() && self.settings.last_song != path {
@@ -360,21 +460,24 @@ impl App {
     }
 
     fn preload_next(&mut self, ctx: &egui::Context) {
-        let next = self.selected_song.and_then(|i| self.settings.setlist.get(i + 1)).cloned();
-        if let Some(path) = next {
-            if self.preload.as_ref().is_none_or(|(p, _)| *p != path) {
-                self.load_in_background(path, ctx);
-            }
+        let next = self
+            .selected_song
+            .and_then(|i| self.settings.setlist.get(i + 1))
+            .cloned();
+        if let Some(path) = next
+            && self.preload.as_ref().is_none_or(|(p, _)| *p != path)
+        {
+            self.load_in_background(path, ctx);
         }
     }
 
     fn select_song(&mut self, index: usize, ctx: &egui::Context) {
-        if let Some(path) = self.settings.setlist.get(index).cloned() {
-            if self.may_discard() {
-                self.saved = self.current.song.clone();
-                self.selected_song = Some(index);
-                self.open_song(path, ctx);
-            }
+        if let Some(path) = self.settings.setlist.get(index).cloned()
+            && self.may_discard()
+        {
+            self.saved = self.current.song.clone();
+            self.selected_song = Some(index);
+            self.open_song(path, ctx);
         }
     }
 
@@ -428,7 +531,13 @@ impl App {
 
     fn add_track(&mut self, file_name: String, asset: Asset) {
         // Los audios de pasos deshechos siguen en memoria: su número no se reutiliza.
-        let in_memory = self.current.assets.keys().map(|id| id + 1).max().unwrap_or(0);
+        let in_memory = self
+            .current
+            .assets
+            .keys()
+            .map(|id| id + 1)
+            .max()
+            .unwrap_or(0);
         let id = self.current.song.next_asset_id().max(in_memory);
         let mut track = Track::new(storage::song_title(Path::new(&file_name)));
         let lower = track.name.to_lowercase();
@@ -437,7 +546,7 @@ impl App {
         } else if lower.contains("guia") || lower.contains("guía") || lower.contains("guide") {
             track.bus = "Guía".into();
         }
-        track.clips.push(Clip { asset: id, start: 0.0 });
+        track.clips.push(Clip::new(id, 0.0));
         self.current.song.assets.push(AssetInfo { id, file_name });
         self.current.song.tracks.push(track);
         self.current.assets.insert(id, asset);
@@ -448,9 +557,16 @@ impl App {
         if self.importing {
             return;
         }
-        let Some(files) = FileDialog::new().add_filter("Audio", &["wav", "mp3", "flac", "ogg"]).pick_files() else {
+        let Some(files) = FileDialog::new()
+            .add_filter("Audio", &["wav", "mp3", "flac", "ogg"])
+            .pick_files()
+        else {
             return;
         };
+        self.import_files(files, ctx);
+    }
+
+    fn import_files(&mut self, files: Vec<PathBuf>, ctx: &egui::Context) {
         self.importing = true;
         self.status = "Importando audio…".into();
         let (sender, rate, ctx) = (self.sender.clone(), self.engine.rate, ctx.clone());
@@ -458,9 +574,14 @@ impl App {
             let results = files
                 .iter()
                 .map(|path| {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
                     let bytes = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
-                    let asset = Asset::load(Arc::new(bytes), &name, rate).map_err(|e| format!("{e:#}"))?;
+                    let asset =
+                        Asset::load(Arc::new(bytes), &name, rate).map_err(|e| format!("{e:#}"))?;
                     Ok((name, asset))
                 })
                 .collect();
@@ -484,12 +605,14 @@ impl App {
                 path
             }
         };
+        backup::before_overwrite(&path);
         let result = storage::save_song(&path, &self.current.song, &self.current.assets);
         if self.report(result, "Canción guardada").is_some() {
             if self.preload.as_ref().is_some_and(|(p, _)| *p == path) {
                 self.preload = None;
             }
             self.saved = self.current.song.clone();
+            self.backed_up = self.saved.clone();
             self.settings.last_song = Some(path.clone());
             self.path = Some(path);
             self.save_settings();
@@ -506,7 +629,10 @@ impl App {
     }
 
     fn export_setlist(&mut self) {
-        let Some(path) = self.dialog("Playlist Aukin", "aukinset").set_file_name("Playlist.aukinset").save_file()
+        let Some(path) = self
+            .dialog("Playlist Aukin", "aukinset")
+            .set_file_name("Playlist.aukinset")
+            .save_file()
         else {
             return;
         };
@@ -515,12 +641,16 @@ impl App {
     }
 
     fn import_setlist(&mut self) {
-        let Some(path) = self.dialog("Playlist Aukin", "aukinset").pick_file() else { return };
+        let Some(path) = self.dialog("Playlist Aukin", "aukinset").pick_file() else {
+            return;
+        };
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or_default();
-        let folder = data_dir().join("playlists").join(format!("{} {stamp}", storage::song_title(&path)));
+        let folder = data_dir()
+            .join("playlists")
+            .join(format!("{} {stamp}", storage::song_title(&path)));
         let result = storage::import_set(&path, &folder);
         if let Some(songs) = self.report(result, "Playlist importada") {
             self.settings.setlist = songs;
@@ -542,6 +672,48 @@ impl App {
         }
     }
 
+    pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 2.0..=400.0;
+    pub const UI_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.6..=2.0;
+
+    /// Acerca o aleja la línea de tiempo manteniendo quieto el cursor
+    /// (o el centro de la vista si el cursor no se ve).
+    fn zoom_by(&mut self, factor: f32) {
+        let width = self.view_width.max(50.0);
+        let position = self.engine.position();
+        let visible = (width / self.zoom) as f64;
+        let anchor = if position >= self.scroll_seconds && position <= self.scroll_seconds + visible
+        {
+            position
+        } else {
+            self.scroll_seconds + visible / 2.0
+        };
+        let offset = (anchor - self.scroll_seconds) as f32 * self.zoom;
+        self.zoom = (self.zoom * factor).clamp(*Self::ZOOM_RANGE.start(), *Self::ZOOM_RANGE.end());
+        self.scroll_seconds = (anchor - (offset / self.zoom) as f64).max(0.0);
+    }
+
+    /// Muestra toda la canción en la ventana.
+    fn zoom_to_fit(&mut self) {
+        let length = self.engine.end_seconds().max(1.0);
+        let fit = self.view_width.max(50.0) / (length * 1.04) as f32;
+        self.zoom = fit.clamp(*Self::ZOOM_RANGE.start(), *Self::ZOOM_RANGE.end());
+        self.scroll_seconds = 0.0;
+    }
+
+    /// Tamaño de la interfaz: se redondea a pasos de 5 % y se guarda.
+    fn set_ui_scale(&mut self, ctx: &egui::Context, scale: f32) {
+        let scale = ((scale * 20.0).round() / 20.0)
+            .clamp(*Self::UI_SCALE_RANGE.start(), *Self::UI_SCALE_RANGE.end());
+        self.settings.ui_scale = scale;
+        ctx.set_zoom_factor(scale);
+        self.save_settings();
+    }
+
+    fn step_ui_scale(&mut self, ctx: &egui::Context, direction: i32) {
+        let next = self.settings.ui_scale + 0.1 * direction as f32;
+        self.set_ui_scale(ctx, next);
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -553,6 +725,19 @@ impl App {
         if key(Modifiers::NONE, Key::F11) {
             let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+        }
+        // El tamaño de la interfaz también se cambia en vivo (escenario, tablet).
+        let ui_keys = [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT];
+        for modifiers in ui_keys {
+            if key(modifiers, Key::Plus) || key(modifiers, Key::Equals) {
+                self.step_ui_scale(ctx, 1);
+            }
+            if key(modifiers, Key::Minus) {
+                self.step_ui_scale(ctx, -1);
+            }
+        }
+        if key(Modifiers::COMMAND, Key::Num0) {
+            self.set_ui_scale(ctx, 1.0);
         }
         // En vivo no hay atajos que modifiquen la canción.
         if self.live {
@@ -594,13 +779,34 @@ impl App {
             self.engine.seek(0.0);
             self.scroll_seconds = 0.0;
         }
+        if key(Modifiers::NONE, Key::Plus) || key(Modifiers::NONE, Key::Equals) {
+            self.zoom_by(1.25);
+        }
+        if key(Modifiers::NONE, Key::Minus) {
+            self.zoom_by(0.8);
+        }
+        if key(Modifiers::NONE, Key::F) {
+            self.zoom_to_fit();
+        }
+        if key(Modifiers::NONE, Key::S) {
+            self.split_at_cursor();
+        }
+        if key(Modifiers::NONE, Key::K) {
+            self.add_marker(self.engine.position());
+        }
+        if key(Modifiers::NONE, Key::L) {
+            self.toggle_loop();
+        }
         if key(Modifiers::NONE, Key::M) {
             self.settings.show_mixer = !self.settings.show_mixer;
             self.save_settings();
         }
         if key(Modifiers::NONE, Key::G) {
-            self.settings.snap =
-                if self.settings.snap == config::Snap::Off { config::Snap::Beat } else { config::Snap::Off };
+            self.settings.snap = if self.settings.snap == config::Snap::Off {
+                config::Snap::Beat
+            } else {
+                config::Snap::Off
+            };
             self.save_settings();
         }
     }
@@ -613,18 +819,33 @@ impl App {
                     self.connect_audio();
                 }
             } else {
-                let buffer = self.engine.buffer.map_or("búfer automático".into(), |n| format!("búfer {n}"));
+                let buffer = self
+                    .engine
+                    .buffer
+                    .map_or("búfer automático".into(), |n| format!("búfer {n}"));
+                let latency = self.engine.latency_ms();
+                let latency = if latency > 0.0 {
+                    format!("  |  latencia ~{latency:.0} ms")
+                } else {
+                    String::new()
+                };
                 ui.weak(format!(
-                    "{}  |  {} canales  |  {} Hz  |  {buffer}",
+                    "{}  |  {} canales  |  {} Hz  |  {buffer}{latency}",
                     self.engine.device_name, self.engine.channels, self.engine.rate
                 ));
+                if let Some((api, _)) = &self.api {
+                    ui.weak(format!("  |  API :{}", api.port));
+                }
             }
             let missing = self.missing_outputs();
             if !missing.is_empty() {
                 ui.separator();
                 ui.colored_label(
                     Color32::LIGHT_RED,
-                    format!("Silenciado: {} usa canales que esta salida no tiene", missing.join(", ")),
+                    format!(
+                        "Silenciado: {} usa canales que esta salida no tiene",
+                        missing.join(", ")
+                    ),
                 );
             }
             if !self.status.is_empty() {
@@ -643,17 +864,33 @@ fn time_text(seconds: f64) -> String {
 /// Compás y tiempo, contando desde 1.
 fn bar_text(seconds: f64, bpm: f64, beats_per_bar: u32) -> String {
     let beat = (seconds.max(0.0) * bpm / 60.0 + 1e-6) as u64;
-    format!("{}.{}", beat / beats_per_bar as u64 + 1, beat % beats_per_bar as u64 + 1)
+    format!(
+        "{}.{}",
+        beat / beats_per_bar as u64 + 1,
+        beat % beats_per_bar as u64 + 1
+    )
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
+        self.poll_midi(&ctx);
+        self.serve_api(&ctx);
+        self.autosave();
+        self.refresh_missing();
+        self.engine.set_loop(
+            self.loop_on
+                .then_some(self.current.song.loop_region)
+                .flatten(),
+        );
         self.update_levels(ctx.input(|i| i.stable_dt).min(0.1));
 
         if self.engine.take_finished() && self.live && self.settings.live_auto_next {
-            let next = self.selected_song.map(|i| i + 1).filter(|i| *i < self.settings.setlist.len());
+            let next = self
+                .selected_song
+                .map(|i| i + 1)
+                .filter(|i| *i < self.settings.setlist.len());
             if let Some(next) = next {
                 self.select_song(next, &ctx);
             }
@@ -662,21 +899,31 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.shortcuts(&ctx);
-        let title = format!("{}{} - Aukin DAW", self.current.song.name, if self.dirty() { " *" } else { "" });
+        let title = format!(
+            "{}{} - Aukin DAW",
+            self.current.song.name,
+            if self.dirty() { " *" } else { "" }
+        );
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         if self.live {
-            egui::Panel::left("setlist").default_size(320.0).show(ui, |ui| self.setlist_panel(ui));
+            egui::Panel::left("setlist")
+                .default_size(320.0)
+                .show(ui, |ui| self.setlist_panel(ui));
             egui::CentralPanel::default().show(ui, |ui| self.live_view(ui));
         } else {
             egui::Panel::top("transport").show(ui, |ui| self.transport(ui));
             if self.settings.show_mixer {
-                egui::Panel::bottom("mixer").exact_size(mixer::HEIGHT).show(ui, |ui| self.mixer(ui));
+                egui::Panel::bottom("mixer")
+                    .exact_size(mixer::HEIGHT)
+                    .show(ui, |ui| self.mixer(ui));
             }
             let frame = egui::Frame::new().fill(theme::BACKGROUND);
-            egui::CentralPanel::default().frame(frame).show(ui, |ui| self.timeline(ui));
+            egui::CentralPanel::default()
+                .frame(frame)
+                .show(ui, |ui| self.timeline(ui));
         }
         self.preferences_window(&ctx);
         self.record_history(&ctx);
@@ -692,9 +939,16 @@ impl eframe::App for App {
             self.engine.set_mix(mix);
             ctx.request_repaint();
         }
-        let metering = self.track_levels.iter().chain(&self.output_levels).any(|l| *l > 0.002);
+        let metering = self
+            .track_levels
+            .iter()
+            .chain(&self.output_levels)
+            .any(|l| *l > 0.002);
         if self.engine.playing() || self.engine.test_channel() > 0 || metering {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else {
+            // Para las copias automáticas y para revisar la playlist aunque no haya actividad.
+            ctx.request_repaint_after(Duration::from_secs(5));
         }
     }
 }

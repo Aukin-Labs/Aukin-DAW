@@ -25,11 +25,16 @@ struct SetManifest {
 
 fn options() -> SimpleFileOptions {
     // Sin comprimir: MP3 no se reduce y así abrir es casi instantáneo.
-    SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(true)
+    SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .large_file(true)
 }
 
 /// Escribe en un temporal y renombra, para no dejar un archivo a medias.
-fn write_atomically(path: &Path, write: impl FnOnce(&mut ZipWriter<File>) -> Result<()>) -> Result<()> {
+fn write_atomically(
+    path: &Path,
+    write: impl FnOnce(&mut ZipWriter<File>) -> Result<()>,
+) -> Result<()> {
     let temp = path.with_extension("tmp");
     let result = (|| {
         let mut zip = ZipWriter::new(File::create(&temp)?);
@@ -45,7 +50,9 @@ fn write_atomically(path: &Path, write: impl FnOnce(&mut ZipWriter<File>) -> Res
 }
 
 fn read_entry<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<Vec<u8>> {
-    let mut entry = zip.by_name(name).with_context(|| format!("falta {name} en el archivo"))?;
+    let mut entry = zip
+        .by_name(name)
+        .with_context(|| format!("falta {name} en el archivo"))?;
     let mut bytes = Vec::new();
     entry.read_to_end(&mut bytes)?;
     Ok(bytes)
@@ -55,13 +62,19 @@ pub fn save_song(path: &Path, song: &Song, assets: &HashMap<u32, Asset>) -> Resu
     write_atomically(path, |zip| {
         // Solo se guardan los audios que algún clip usa.
         let mut song = song.clone();
-        let used: Vec<u32> = song.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.asset)).collect();
+        let used: Vec<u32> = song
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter().map(|c| c.asset))
+            .collect();
         song.assets.retain(|a| used.contains(&a.id));
 
         zip.start_file("song.json", options())?;
         zip.write_all(&serde_json::to_vec_pretty(&song)?)?;
         for info in &song.assets {
-            let asset = assets.get(&info.id).with_context(|| format!("falta el audio {}", info.file_name))?;
+            let asset = assets
+                .get(&info.id)
+                .with_context(|| format!("falta el audio {}", info.file_name))?;
             zip.start_file(format!("audio/{}", info.id), options())?;
             zip.write_all(&asset.bytes)?;
         }
@@ -70,7 +83,9 @@ pub fn save_song(path: &Path, song: &Song, assets: &HashMap<u32, Asset>) -> Resu
 }
 
 pub fn load_song(path: &Path, rate: u32) -> Result<(Song, HashMap<u32, Asset>)> {
-    let mut zip = ZipArchive::new(File::open(path).with_context(|| format!("No se pudo abrir {}", path.display()))?)?;
+    let mut zip = ZipArchive::new(
+        File::open(path).with_context(|| format!("No se pudo abrir {}", path.display()))?,
+    )?;
     let song: Song = serde_json::from_slice(&read_entry(&mut zip, "song.json")?)?;
     if song.version > FORMAT_VERSION {
         bail!("La canción se creó con una versión más nueva de Aukin DAW");
@@ -85,12 +100,16 @@ pub fn load_song(path: &Path, rate: u32) -> Result<(Song, HashMap<u32, Asset>)> 
 
 pub fn export_set(path: &Path, songs: &[PathBuf]) -> Result<()> {
     write_atomically(path, |zip| {
-        let manifest = SetManifest { version: FORMAT_VERSION, songs: songs.iter().map(|p| song_title(p)).collect() };
+        let manifest = SetManifest {
+            version: FORMAT_VERSION,
+            songs: songs.iter().map(|p| song_title(p)).collect(),
+        };
         zip.start_file("set.json", options())?;
         zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
         for (i, song) in songs.iter().enumerate() {
             zip.start_file(format!("songs/{i}.aukin"), options())?;
-            let mut file = File::open(song).with_context(|| format!("No se encontró {}", song.display()))?;
+            let mut file =
+                File::open(song).with_context(|| format!("No se encontró {}", song.display()))?;
             std::io::copy(&mut file, zip)?;
         }
         Ok(())
@@ -110,7 +129,13 @@ pub fn import_set(path: &Path, folder: &Path) -> Result<Vec<PathBuf>> {
         // El nombre viene de un archivo ajeno: se limpia antes de usarlo como ruta.
         let safe: String = title
             .chars()
-            .map(|c| if c.is_alphanumeric() || " -_()".contains(c) { c } else { '_' })
+            .map(|c| {
+                if c.is_alphanumeric() || " -_()".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .take(80)
             .collect();
         let target = folder.join(format!("{:02} {safe}.aukin", i + 1));
@@ -122,5 +147,7 @@ pub fn import_set(path: &Path, folder: &Path) -> Result<Vec<PathBuf>> {
 }
 
 pub fn song_title(path: &Path) -> String {
-    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }

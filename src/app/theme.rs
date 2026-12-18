@@ -1,6 +1,8 @@
 //! Colores, estilo y controles dibujados a mano (no dependen de la fuente).
 
-use eframe::egui::{self, Color32, CornerRadius, Painter, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, Painter, Rect, Response, Sense, Stroke, Ui, pos2, vec2,
+};
 
 pub const BACKGROUND: Color32 = Color32::from_rgb(30, 31, 34);
 pub const PANEL: Color32 = Color32::from_rgb(44, 46, 50);
@@ -76,7 +78,11 @@ fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let c = rect.center();
     let s = rect.height().min(rect.width()) * 0.24;
     let bar = |x: f32, w: f32| {
-        painter.rect_filled(Rect::from_center_size(c + vec2(x, 0.0), vec2(w, s * 1.8)), 1.0, color);
+        painter.rect_filled(
+            Rect::from_center_size(c + vec2(x, 0.0), vec2(w, s * 1.8)),
+            1.0,
+            color,
+        );
     };
     match icon {
         Icon::Play => triangle(painter, c, s, 1.0, color),
@@ -96,26 +102,54 @@ fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     }
 }
 
-pub fn icon_button(ui: &mut Ui, icon: Icon, size: egui::Vec2, color: Color32, enabled: bool, hint: &str) -> Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+pub fn icon_button(
+    ui: &mut Ui,
+    icon: Icon,
+    size: egui::Vec2,
+    color: Color32,
+    enabled: bool,
+    hint: &str,
+) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     let visuals = ui.style().interact(&response);
     ui.painter().rect_filled(rect, 4.0, visuals.weak_bg_fill);
-    paint_icon(ui.painter(), rect, icon, if enabled { color } else { Color32::from_gray(100) });
+    paint_icon(
+        ui.painter(),
+        rect,
+        icon,
+        if enabled {
+            color
+        } else {
+            Color32::from_gray(100)
+        },
+    );
     response.on_hover_text(hint)
 }
 
 /// Botón cuadrado tipo M / S de una consola.
 pub fn letter_toggle(ui: &mut Ui, on: &mut bool, letter: &str, color: Color32, hint: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
-    let fill = if *on { color } else { ui.style().interact(&response).weak_bg_fill };
+    let fill = if *on {
+        color
+    } else {
+        ui.style().interact(&response).weak_bg_fill
+    };
     ui.painter().rect_filled(rect, 3.0, fill);
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         letter,
         egui::FontId::proportional(13.0),
-        if *on { Color32::BLACK } else { Color32::from_gray(210) },
+        if *on {
+            Color32::BLACK
+        } else {
+            Color32::from_gray(210)
+        },
     );
     let clicked = response.on_hover_text(hint).clicked();
     if clicked {
@@ -147,5 +181,9 @@ pub fn meter(painter: &Painter, rect: Rect, level: f32) {
         PLAY
     };
     let top = rect.bottom() - rect.height() * fraction;
-    painter.rect_filled(Rect::from_min_max(pos2(rect.left(), top), rect.max), 1.0, color);
+    painter.rect_filled(
+        Rect::from_min_max(pos2(rect.left(), top), rect.max),
+        1.0,
+        color,
+    );
 }
