@@ -29,6 +29,13 @@ Ejecutables en `target/release`: `aukin-daw.exe` (la app) y `aukinctl.exe` (clie
   dos canales vecinos parecidos forman un par estéreo y el resto queda en mono (el archivo no
   dice qué instrumento va en cada canal, así que hay que nombrarlas y ajustar el paneo).
 
+- **Click y cuenta:** «1 aquí» fija dónde empieza el compás 1, «Click» genera el click por la
+  salida «Click» y «Cuenta» agrega compases antes de reproducir.
+- **Mapa de pulsos:** para grabaciones sin click, el comando `set_beats` guarda el momento de cada
+  pulso; el click, la cuadrícula, el imán y el contador lo siguen sin tocar el audio.
+  **Detectar pulsos** lo calcula desde la pista del clip seleccionado o, sin selección, desde la
+  batería. Si detecta la mitad o el doble, pon antes un tempo aproximado.
+
 ## Control externo
 
 - **Pedal o teclado MIDI:** Preferencias → Control → «Aprender» y tocar el pedal. Acciones:

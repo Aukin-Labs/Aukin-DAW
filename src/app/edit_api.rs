@@ -121,6 +121,46 @@ impl App {
                     song.bpm, song.beats_per_bar
                 ))
             }
+            Request::SetFirstBeat { time } => {
+                let time = time.unwrap_or_else(|| self.engine.position());
+                if !time.is_finite() || time < 0.0 {
+                    return Err("time debe ser 0 o más".into());
+                }
+                self.current.song.first_beat = time;
+                done(format!("compás 1 en {time:.3} s"))
+            }
+            Request::SetBeats { beats } => {
+                let valid = beats.len() != 1
+                    && beats.len() <= 20_000
+                    && beats.iter().all(|b| b.is_finite() && *b >= 0.0)
+                    && beats.windows(2).all(|w| w[1] - w[0] >= 0.05);
+                if !valid {
+                    return Err(
+                        "beats: de 2 a 20000 segundos crecientes, separados 0.05 s o más, o vacía"
+                            .into(),
+                    );
+                }
+                let count = beats.len();
+                self.set_beats(beats);
+                done(format!("mapa de {count} pulsos"))
+            }
+            Request::DetectBeats { track } => self.detect_beats(track, ctx),
+            Request::SetClick { on, count_in } => {
+                if on.is_none() && count_in.is_none() {
+                    return Err("Da on, count_in o los dos".into());
+                }
+                if count_in.is_some_and(|bars| bars > 4) {
+                    return Err("count_in debe estar entre 0 y 4".into());
+                }
+                let song = &mut self.current.song;
+                song.click = on.unwrap_or(song.click);
+                song.count_in = count_in.unwrap_or(song.count_in);
+                done(format!(
+                    "click {}, cuenta de {} compases",
+                    if song.click { "encendido" } else { "apagado" },
+                    song.count_in
+                ))
+            }
             Request::AddMarker { time, name } => {
                 let time = time.unwrap_or_else(|| self.engine.position());
                 if !time.is_finite() || time < 0.0 {

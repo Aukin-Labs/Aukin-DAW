@@ -172,7 +172,7 @@ impl App {
 
     pub(super) fn transport(&mut self, ui: &mut egui::Ui) {
         ui.add_space(3.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let size = vec2(40.0, 30.0);
             let white = egui::Color32::from_gray(225);
             if theme::icon_button(
@@ -218,7 +218,7 @@ impl App {
 
             ui.separator();
             let position = self.engine.position();
-            let (bpm, beats) = (self.current.song.bpm, self.current.song.beats_per_bar);
+            let bar = bar_text(position, &self.current.song);
             egui::Frame::new()
                 .fill(theme::LCD)
                 .corner_radius(4.0)
@@ -230,10 +230,7 @@ impl App {
                             .size(20.0)
                             .color(theme::LCD_TEXT)
                     };
-                    ui.add_sized(
-                        [74.0, 24.0],
-                        egui::Label::new(lcd(bar_text(position, bpm, beats))),
-                    );
+                    ui.add_sized([74.0, 24.0], egui::Label::new(lcd(bar)));
                     ui.separator();
                     ui.add_sized([90.0, 24.0], egui::Label::new(lcd(time_text(position))));
                 });
@@ -244,8 +241,30 @@ impl App {
                 .range(30.0..=300.0)
                 .speed(0.25)
                 .suffix(" BPM");
-            ui.add(tempo)
-                .on_hover_text("Arrastra o haz doble clic para escribir");
+            let mapped = !self.current.song.beats.is_empty();
+            ui.add_enabled(!mapped, tempo)
+                .on_hover_text("Arrastra o haz doble clic para escribir")
+                .on_disabled_hover_text("Promedio del mapa de pulsos");
+            if mapped
+                && ui
+                    .button("Quitar mapa")
+                    .on_hover_text("El tempo sigue un mapa de pulsos; volver a un tempo fijo")
+                    .clicked()
+            {
+                self.current.song.beats.clear();
+            }
+            if ui
+                .add_enabled(!self.detecting, egui::Button::new("Detectar pulsos"))
+                .on_hover_text(
+                    "Mapa de tempo desde la pista del clip seleccionado; sin selección, desde la batería",
+                )
+                .clicked()
+            {
+                let track = self.selected_clip.map(|(track, _)| track);
+                if let Err(e) = self.detect_beats(track, ui.ctx()) {
+                    self.status = e;
+                }
+            }
             ui.label("Compás");
             ui.add(
                 egui::DragValue::new(&mut self.current.song.beats_per_bar)
@@ -253,6 +272,32 @@ impl App {
                     .speed(0.05)
                     .suffix("/4"),
             );
+
+            ui.separator();
+            if ui
+                .button("1 aquí")
+                .on_hover_text("El compás 1 empieza donde está el cursor")
+                .clicked()
+            {
+                self.current.song.first_beat = position;
+            }
+            ui.add(
+                egui::DragValue::new(&mut self.current.song.first_beat)
+                    .range(0.0..=3600.0)
+                    .speed(0.005)
+                    .fixed_decimals(3)
+                    .suffix(" s"),
+            )
+            .on_hover_text("Inicio del compás 1: arrastra para afinarlo");
+            ui.toggle_value(&mut self.current.song.click, "Click")
+                .on_hover_text("Click generado, por la salida «Click»");
+            ui.add(
+                egui::DragValue::new(&mut self.current.song.count_in)
+                    .range(0..=4)
+                    .speed(0.05)
+                    .prefix("Cuenta "),
+            )
+            .on_hover_text("Compases de cuenta antes de reproducir (0 = sin cuenta)");
 
             ui.separator();
             ui.label("Imán");

@@ -2,6 +2,7 @@
 
 mod backup;
 mod config;
+mod detect;
 mod edit_api;
 #[cfg(test)]
 mod interaction_tests;
@@ -81,9 +82,11 @@ fn load_audio(path: &Path, rate: u32) -> Vec<Result<(String, Asset), String>> {
 }
 
 /// Trabajo lento hecho fuera del hilo de la interfaz.
+#[allow(clippy::large_enum_variant)] // se envían muy pocos mensajes
 enum Done {
     Song(PathBuf, u32, Result<Loaded, String>),
     Audio(u32, Vec<Result<(String, Asset), String>>),
+    Beats(detect::Arrangement, String, Result<Vec<f64>, String>),
 }
 
 pub struct App {
@@ -107,6 +110,7 @@ pub struct App {
     loading: Vec<PathBuf>,
     wanted: Option<PathBuf>,
     importing: bool,
+    detecting: bool,
     sender: Sender<Done>,
     receiver: Receiver<Done>,
 
@@ -179,6 +183,7 @@ impl App {
             loading: Vec::new(),
             wanted: None,
             importing: false,
+            detecting: false,
             sender,
             receiver,
             zoom: 24.0,
@@ -354,6 +359,9 @@ impl App {
                 self.undo.remove(0);
             }
             self.redo.clear();
+            // Los controles de la barra cambian la canción sin pedir la mezcla: sin esto
+            // el click, la cuenta y el tempo no se oyen hasta tocar otra cosa.
+            self.remix = true;
         }
     }
 
@@ -563,6 +571,21 @@ impl App {
                             }
                             self.status = format!("Error: {e}");
                         }
+                    }
+                }
+                Done::Beats(before, names, result) => {
+                    self.detecting = false;
+                    match result {
+                        Ok(_) if before != detect::arrangement(&self.current.song) => {
+                            self.status =
+                                "La canción cambió mientras se detectaba; vuelve a intentarlo"
+                                    .into();
+                        }
+                        Ok(beats) => {
+                            self.status = format!("Mapa de {} pulsos desde {names}", beats.len());
+                            self.set_beats(beats);
+                        }
+                        Err(e) => self.status = format!("Error: {e}"),
                     }
                 }
                 Done::Audio(rate, files) => {
@@ -907,8 +930,9 @@ fn time_text(seconds: f64) -> String {
 }
 
 /// Compás y tiempo, contando desde 1.
-fn bar_text(seconds: f64, bpm: f64, beats_per_bar: u32) -> String {
-    let beat = (seconds.max(0.0) * bpm / 60.0 + 1e-6) as u64;
+fn bar_text(seconds: f64, song: &Song) -> String {
+    let beats_per_bar = song.beats_per_bar;
+    let beat = (song.tempo_map().beat_at(seconds.max(0.0)).max(0.0) + 1e-6) as u64;
     format!(
         "{}.{}",
         beat / beats_per_bar as u64 + 1,

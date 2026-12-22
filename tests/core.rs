@@ -166,3 +166,55 @@ fn loop_wraps_inside_a_block_and_only_when_inside_the_region() {
         300
     );
 }
+
+#[test]
+fn click_and_count_in_follow_the_first_beat() {
+    let song = Song {
+        bpm: 120.0,
+        first_beat: 0.25,
+        click: true,
+        count_in: 1,
+        ..Song::default()
+    };
+    let routes = HashMap::new();
+    let mix = Mix::build(&song, &HashMap::new(), &routes, 1_000, 2);
+    assert_eq!(mix.count_in(0), 2_000);
+
+    // Pulsos cada 500 cuadros desde el 250.
+    let mut out = vec![0.0; 2 * 800];
+    mix.render(0, 2, &mut out, &[]);
+    assert_eq!(out[2 * 100], 0.0);
+    assert!(out[2 * 250] > 0.4 && out[2 * 750] > 0.4);
+
+    // La cuenta ocupa solo lo que le queda y deja el resto del bloque a la canción.
+    let mut out = vec![0.0; 2 * 800];
+    assert_eq!(mix.render_count_in(0, 1_500, 2, &mut out), 500);
+    assert!(out[0] > 0.4);
+    assert!(out[2 * 500..].iter().all(|s| *s == 0.0));
+}
+
+#[test]
+fn tempo_map_follows_uneven_beats() {
+    let song = Song {
+        beats: vec![1.0, 1.5, 2.1, 2.5],
+        first_beat: 1.52,
+        click: true,
+        ..Song::default()
+    };
+    let map = song.tempo_map();
+    // El compás 1 empieza en el pulso más cercano a `first_beat`.
+    assert!((map.time_at(0.0) - 1.5).abs() < 1e-9);
+    assert!((map.beat_at(1.8) - 0.5).abs() < 1e-9);
+    // Fuera de la lista sigue con el tempo del borde, y la ida y vuelta coincide.
+    for beat in [-3.0, -0.5, 1.25, 7.0] {
+        assert!((map.beat_at(map.time_at(beat)) - beat).abs() < 1e-9);
+    }
+
+    let mix = Mix::build(&song, &HashMap::new(), &HashMap::new(), 1_000, 2);
+    let mut out = vec![0.0; 2 * 2_600];
+    mix.render(0, 2, &mut out, &[]);
+    for at in [1_000, 1_500, 2_100, 2_500] {
+        assert!(out[2 * at] > 0.4, "falta el pulso en {at}");
+    }
+    assert_eq!(out[2 * 2_000], 0.0);
+}

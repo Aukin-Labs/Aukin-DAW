@@ -209,6 +209,22 @@ pub enum Request {
         beats_per_bar: Option<u32>,
     },
     /// Sin `time`, en el cursor. Sin `name`, «Sección N».
+    /// Sin `time`, en el cursor.
+    SetFirstBeat {
+        time: Option<f64>,
+    },
+    /// Lista vacía = volver al tempo fijo.
+    SetBeats {
+        beats: Vec<f64>,
+    },
+    /// Sin `track`, desde la batería.
+    DetectBeats {
+        track: Option<usize>,
+    },
+    SetClick {
+        on: Option<bool>,
+        count_in: Option<u32>,
+    },
     AddMarker {
         time: Option<f64>,
         name: Option<String>,
@@ -299,6 +315,10 @@ pub fn describe() -> Value {
         {"cmd": "volume", "args": {"track": "número desde 0", "db": "-60 a 6"}, "info": "Volumen de una pista"},
         {"cmd": "open", "args": {"path": "ruta de un .aukin"}, "info": "Abre una canción"},
         {"cmd": "set_tempo", "args": {"bpm": "20 a 400, opcional", "beats_per_bar": "1 a 16, opcional"}, "info": "Cambia el tempo o el compás"},
+        {"cmd": "set_first_beat", "args": {"time": "segundos, opcional (por defecto el cursor)"}, "info": "Fija dónde empieza el compás 1"},
+        {"cmd": "set_beats", "args": {"beats": "lista de segundos en orden creciente; vacía = tempo fijo"}, "info": "Mapa de pulsos que siguen el click y la cuadrícula"},
+        {"cmd": "detect_beats", "args": {"track": "número desde 0, opcional (por defecto la batería)"}, "info": "Calcula el mapa de pulsos desde el audio"},
+        {"cmd": "set_click", "args": {"on": "true/false, opcional", "count_in": "compases de cuenta de 0 a 4, opcional"}, "info": "Click generado y cuenta de entrada"},
         {"cmd": "add_marker", "args": {"time": "segundos, opcional (por defecto el cursor)", "name": "texto, opcional"}, "info": "Agrega un marcador"},
         {"cmd": "rename_marker", "args": {"index": "número desde 0 (orden por tiempo)", "name": "texto"}, "info": "Renombra un marcador"},
         {"cmd": "move_marker", "args": {"index": "número desde 0", "time": "segundos"}, "info": "Mueve un marcador"},
