@@ -115,7 +115,8 @@ impl App {
         if !self.may_discard() {
             return;
         }
-        let dialog = rfd::FileDialog::new()
+        let dialog = self
+            .file_dialog()
             .add_filter("Canción Aukin", &["aukin"])
             .set_directory(backup_dir());
         if let Some(path) = dialog.pick_file() {

@@ -311,7 +311,7 @@ pub fn describe() -> Value {
         {"cmd": "split_clip", "args": {"track": "número desde 0", "clip": "número desde 0", "time": "segundos en la línea de tiempo"}, "info": "Divide un clip"},
         {"cmd": "duplicate_clip", "args": {"track": "número desde 0", "clip": "número desde 0"}, "info": "Duplica un clip a continuación"},
         {"cmd": "delete_clip", "args": {"track": "número desde 0", "clip": "número desde 0"}, "info": "Borra un clip"},
-        {"cmd": "add_audio", "args": {"path": "ruta de un wav, mp3, flac u ogg"}, "info": "Importa un audio como pista nueva"},
+        {"cmd": "add_audio", "args": {"path": "ruta de un wav, mp3, flac, ogg o mogg"}, "info": "Importa un audio como pista nueva"},
         {"cmd": "undo", "args": {}, "info": "Deshace el último cambio"},
         {"cmd": "redo", "args": {}, "info": "Rehace"},
         {"cmd": "select", "args": {"track": "número, opcional", "clip": "número, opcional"}, "info": "Resalta un clip en pantalla"},

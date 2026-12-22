@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use lewton::inside_ogg::OggStreamReader;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
@@ -60,7 +61,122 @@ impl AsRef<[u8]> for SharedBytes {
     }
 }
 
+/// Primer y segundo canal de un archivo; los mono se duplican.
 fn decode(bytes: Arc<Vec<u8>>, file_name: &str) -> Result<(Vec<[f32; 2]>, u32)> {
+    let (interleaved, channels, rate) = decode_interleaved(bytes, file_name)?;
+    let frames = interleaved
+        .chunks_exact(channels)
+        .map(|f| [f[0], if channels > 1 { f[1] } else { f[0] }])
+        .collect();
+    Ok((frames, rate))
+}
+
+/// Separa un `.mogg` (multitrack de Rock Band: cabecera + Ogg Vorbis de varios canales)
+/// en archivos WAV mono o estéreo, con la etiqueta de los canales que usa cada uno.
+pub fn split_mogg(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    let (planes, rate) =
+        decode_vorbis(mogg_audio(bytes)?).context("no se pudo decodificar el .mogg")?;
+    Ok(group_channels(&planes)
+        .into_iter()
+        .map(|group| {
+            let label = match group[..] {
+                [a, b] => format!("canales {}-{}", a + 1, b + 1),
+                _ => format!("canal {}", group[0] + 1),
+            };
+            let used: Vec<&[f32]> = group.iter().map(|&c| planes[c].as_slice()).collect();
+            (label, wav16(&used, rate))
+        })
+        .collect())
+}
+
+/// Un plano por canal. Se usa `lewton` porque Symphonia no decodifica Vorbis de más
+/// de 8 canales, y estos multitracks suelen traer 12 o más.
+fn decode_vorbis(ogg: &[u8]) -> Result<(Vec<Vec<f32>>, u32)> {
+    let mut reader = OggStreamReader::new(Cursor::new(ogg))?;
+    let rate = reader.ident_hdr.audio_sample_rate;
+    let mut planes = vec![Vec::new(); usize::from(reader.ident_hdr.audio_channels)];
+    while let Some(packet) = reader.read_dec_packet_generic::<Vec<Vec<f32>>>()? {
+        for (plane, samples) in planes.iter_mut().zip(packet) {
+            plane.extend(samples);
+        }
+    }
+    if planes.first().is_none_or(Vec::is_empty) {
+        bail!("el archivo no contiene audio");
+    }
+    Ok((planes, rate))
+}
+
+/// La parte Ogg de un `.mogg`. Solo se admiten los que no están cifrados.
+fn mogg_audio(bytes: &[u8]) -> Result<&[u8]> {
+    let word = |at: usize| {
+        bytes
+            .get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let (Some(version), Some(offset)) = (word(0), word(4)) else {
+        bail!("el archivo .mogg está incompleto");
+    };
+    if version != 0x0A {
+        bail!("el .mogg está cifrado (versión {version}); solo se abren los no cifrados");
+    }
+    bytes
+        .get(offset as usize..)
+        .filter(|ogg| ogg.starts_with(b"OggS"))
+        .context("el .mogg no contiene audio Ogg donde indica su cabecera")
+}
+
+/// El `.mogg` no dice qué hay en cada canal. Dos canales vecinos muy parecidos se toman
+/// como un par estéreo; el resto queda mono. Los canales en silencio se descartan.
+fn group_channels(planes: &[Vec<f32>]) -> Vec<Vec<usize>> {
+    let energy =
+        |a: &[f32], b: &[f32]| -> f64 { a.iter().zip(b).map(|(&x, &y)| x as f64 * y as f64).sum() };
+    let alike = |a: &[f32], b: &[f32]| energy(a, b) > 0.5 * (energy(a, a) * energy(b, b)).sqrt();
+    let silent = |p: &[f32]| p.iter().all(|s| s.abs() < 0.001);
+    let mut groups = Vec::new();
+    let mut i = 0;
+    while i < planes.len() {
+        if silent(&planes[i]) {
+            i += 1;
+        } else if i + 1 < planes.len() && alike(&planes[i], &planes[i + 1]) {
+            groups.push(vec![i, i + 1]);
+            i += 2;
+        } else {
+            groups.push(vec![i]);
+            i += 1;
+        }
+    }
+    groups
+}
+
+/// WAV PCM de 16 bits con un plano por canal.
+fn wav16(planes: &[&[f32]], rate: u32) -> Vec<u8> {
+    let channels = planes.len() as u16;
+    let frames = planes.first().map_or(0, |p| p.len());
+    let data = (frames * planes.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
+    out.extend_from_slice(&(channels * 2).to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    for i in 0..frames {
+        for plane in planes {
+            let sample = (plane[i].clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
+            out.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// Todas las muestras intercaladas, con la cantidad de canales y la frecuencia.
+fn decode_interleaved(bytes: Arc<Vec<u8>>, file_name: &str) -> Result<(Vec<f32>, usize, u32)> {
     let source = MediaSourceStream::new(
         Box::new(Cursor::new(SharedBytes(bytes))),
         Default::default(),
@@ -87,7 +203,8 @@ fn decode(bytes: Arc<Vec<u8>>, file_name: &str) -> Result<(Vec<[f32; 2]>, u32)> 
         .make_audio_decoder(params, &AudioDecoderOptions::default())?;
     let track_id = track.id;
 
-    let mut frames = Vec::new();
+    let mut samples = Vec::new();
+    let mut channels = 0;
     let mut rate = 0;
     let mut interleaved: Vec<f32> = Vec::new();
     while let Some(packet) = format.next_packet()? {
@@ -101,18 +218,14 @@ fn decode(bytes: Arc<Vec<u8>>, file_name: &str) -> Result<(Vec<[f32; 2]>, u32)> 
             Err(e) => return Err(e.into()),
         };
         rate = buffer.spec().rate();
-        let channels = buffer.spec().channels().count();
+        channels = buffer.spec().channels().count();
         buffer.copy_to_vec_interleaved(&mut interleaved);
-        frames.extend(
-            interleaved
-                .chunks_exact(channels)
-                .map(|f| [f[0], if channels > 1 { f[1] } else { f[0] }]),
-        );
+        samples.extend_from_slice(&interleaved);
     }
-    if frames.is_empty() || rate == 0 {
+    if samples.is_empty() || channels == 0 || rate == 0 {
         bail!("el archivo no contiene audio");
     }
-    Ok((frames, rate))
+    Ok((samples, channels, rate))
 }
 
 /// Interpolación cúbica (Catmull-Rom). Suficiente para 44,1 <-> 48 kHz.
@@ -138,4 +251,43 @@ fn resample(input: Vec<[f32; 2]>, from: u32, to: u32) -> Vec<[f32; 2]> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_unencrypted_mogg_is_accepted() {
+        let mut file = vec![0x0A, 0, 0, 0, 8, 0, 0, 0];
+        file.extend_from_slice(b"OggS");
+        assert_eq!(mogg_audio(&file).unwrap(), b"OggS");
+        file[0] = 0x0B;
+        assert!(
+            mogg_audio(&file)
+                .unwrap_err()
+                .to_string()
+                .contains("cifrado")
+        );
+        assert!(mogg_audio(&[0x0A, 0, 0]).is_err());
+        assert!(mogg_audio(&[0x0A, 0, 0, 0, 200, 0, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn similar_neighbours_become_stereo() {
+        let a = vec![0.5, -0.5, 0.5, -0.5];
+        let b = vec![0.5, 0.5, -0.5, -0.5];
+        let silence = vec![0.0; 4];
+        let planes = [a.clone(), b.clone(), b, silence, a];
+        assert_eq!(group_channels(&planes), [vec![0], vec![1, 2], vec![4]]);
+    }
+
+    #[test]
+    fn written_wav_is_read_back() {
+        let (left, right) = ([0.5f32, -0.5], [0.25f32, 2.0]);
+        let wav = wav16(&[&left, &right], 44_100);
+        let (samples, channels, rate) = decode_interleaved(Arc::new(wav), "a.wav").unwrap();
+        assert_eq!((channels, rate, samples.len()), (2, 44_100, 4));
+        assert!((samples[1] - 0.25).abs() < 0.001 && samples[3] > 0.999);
+    }
 }

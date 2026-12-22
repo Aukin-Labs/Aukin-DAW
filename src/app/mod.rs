@@ -7,6 +7,7 @@ mod edit_api;
 mod interaction_tests;
 mod live;
 mod mixer;
+mod parent;
 mod prefs;
 mod remote;
 mod theme;
@@ -42,6 +43,40 @@ impl Loaded {
             song: Song::default(),
             assets: HashMap::new(),
         }
+    }
+}
+
+/// Carga un archivo elegido por el usuario. Un `.mogg` da varios audios, uno por pista.
+fn load_audio(path: &Path, rate: u32) -> Vec<Result<(String, Asset), String>> {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let load = |bytes: Vec<u8>, name: String| {
+        Asset::load(Arc::new(bytes), &name, rate)
+            .map(|asset| (name, asset))
+            .map_err(|e| format!("{e:#}"))
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => return vec![Err(format!("{name}: {e}"))],
+    };
+    let mogg = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mogg"));
+    if !mogg {
+        return vec![load(bytes, name)];
+    }
+    match aukin_daw::media::split_mogg(&bytes) {
+        Ok(parts) => {
+            let title = storage::song_title(path);
+            parts
+                .into_iter()
+                .map(|(label, wav)| load(wav, format!("{title} {label}.wav")))
+                .collect()
+        }
+        Err(e) => vec![Err(format!("{name}: {e:#}"))],
     }
 }
 
@@ -105,6 +140,8 @@ pub struct App {
     missing_checked: Instant,
 
     preferences: Option<prefs::Tab>,
+    /// Ventana principal, dueña de los diálogos del sistema.
+    parent: Option<parent::Parent>,
     status: String,
     remix: bool,
     /// Dónde quedaron las pistas en pantalla, para simular el ratón.
@@ -164,6 +201,7 @@ impl App {
             backed_up: Song::default(),
             last_backup: Instant::now(),
             missing_songs: Vec::new(),
+            parent: None,
             missing_checked: Instant::now(),
             preferences: None,
             status: String::new(),
@@ -371,7 +409,8 @@ impl App {
 
     fn may_discard(&self) -> bool {
         !self.dirty()
-            || MessageDialog::new()
+            || self
+                .message_dialog()
                 .set_title("Cambios sin guardar")
                 .set_description("Se perderán los cambios de la canción actual. ¿Continuar?")
                 .set_buttons(MessageButtons::YesNo)
@@ -410,8 +449,23 @@ impl App {
         }
     }
 
+    /// Sin dueña, un diálogo puede quedar detrás de la ventana y dejar la app trabada.
+    fn file_dialog(&self) -> FileDialog {
+        match &self.parent {
+            Some(parent) => FileDialog::new().set_parent(parent),
+            None => FileDialog::new(),
+        }
+    }
+
+    fn message_dialog(&self) -> MessageDialog {
+        match &self.parent {
+            Some(parent) => MessageDialog::new().set_parent(parent),
+            None => MessageDialog::new(),
+        }
+    }
+
     fn dialog(&self, name: &str, extension: &str) -> FileDialog {
-        let dialog = FileDialog::new().add_filter(name, &[extension]);
+        let dialog = self.file_dialog().add_filter(name, &[extension]);
         match &self.settings.songs_folder {
             Some(folder) => dialog.set_directory(folder),
             None => dialog,
@@ -557,8 +611,9 @@ impl App {
         if self.importing {
             return;
         }
-        let Some(files) = FileDialog::new()
-            .add_filter("Audio", &["wav", "mp3", "flac", "ogg"])
+        let Some(files) = self
+            .file_dialog()
+            .add_filter("Audio", &["wav", "mp3", "flac", "ogg", "mogg"])
             .pick_files()
         else {
             return;
@@ -573,17 +628,7 @@ impl App {
         std::thread::spawn(move || {
             let results = files
                 .iter()
-                .map(|path| {
-                    let name = path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    let bytes = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
-                    let asset =
-                        Asset::load(Arc::new(bytes), &name, rate).map_err(|e| format!("{e:#}"))?;
-                    Ok((name, asset))
-                })
+                .flat_map(|path| load_audio(path, rate))
                 .collect();
             let _ = sender.send(Done::Audio(rate, results));
             ctx.request_repaint();
@@ -872,7 +917,8 @@ fn bar_text(seconds: f64, bpm: f64, beats_per_bar: u32) -> String {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.parent = parent::Parent::of(frame);
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
         self.poll_midi(&ctx);
