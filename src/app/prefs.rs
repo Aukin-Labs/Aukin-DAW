@@ -4,7 +4,6 @@ use aukin_daw::control::Action;
 use aukin_daw::engine::Output;
 use aukin_daw::model::BUSES;
 use eframe::egui::{self, vec2};
-use rfd::FileDialog;
 
 use super::config::{Settings, Snap, TimeDisplay, data_dir};
 use super::{App, theme};
@@ -483,7 +482,7 @@ impl App {
         ui.weak(folder.as_deref().unwrap_or("Sin definir"));
         ui.horizontal(|ui| {
             if ui.button("Elegir carpeta…").clicked()
-                && let Some(path) = FileDialog::new().pick_folder()
+                && let Some(path) = self.file_dialog().pick_folder()
             {
                 self.settings.songs_folder = Some(path);
             }

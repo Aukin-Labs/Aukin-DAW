@@ -25,6 +25,10 @@ Ejecutables en `target/release`: `aukin-daw.exe` (la app) y `aukinctl.exe` (clie
 - **Preferencias (Ctrl+,):** audio y búfer, salidas por canal con retraso, interfaz, edición,
   en vivo, control (MIDI y API), archivos y lista de atajos.
 
+- **Importar audio:** WAV, MP3, FLAC, OGG y MOGG sin cifrar. Un `.mogg` se separa en pistas WAV:
+  dos canales vecinos parecidos forman un par estéreo y el resto queda en mono (el archivo no
+  dice qué instrumento va en cada canal, así que hay que nombrarlas y ajustar el paneo).
+
 ## Control externo
 
 - **Pedal o teclado MIDI:** Preferencias → Control → «Aprender» y tocar el pedal. Acciones:

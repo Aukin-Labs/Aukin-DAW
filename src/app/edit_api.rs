@@ -326,12 +326,14 @@ impl App {
             Request::AddAudio { path } => {
                 let path = PathBuf::from(path);
                 let audio = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                    ["wav", "mp3", "flac", "ogg"]
+                    ["wav", "mp3", "flac", "ogg", "mogg"]
                         .iter()
                         .any(|ok| e.eq_ignore_ascii_case(ok))
                 });
                 if !audio || !path.is_file() {
-                    return Err("path debe ser un archivo wav, mp3, flac u ogg existente".into());
+                    return Err(
+                        "path debe ser un archivo wav, mp3, flac, ogg o mogg existente".into(),
+                    );
                 }
                 if self.importing {
                     return Err("Ya se está importando audio; reintenta en un momento".into());
@@ -342,7 +344,9 @@ impl App {
                     .to_string_lossy()
                     .into_owned();
                 self.import_files(vec![path], ctx);
-                done(format!("importando «{name}»; aparecerá como pista nueva"))
+                done(format!(
+                    "importando «{name}»; aparecerá como pista nueva (un .mogg da varias)"
+                ))
             }
             Request::Undo => {
                 if self.undo.is_empty() {
