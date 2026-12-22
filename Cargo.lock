@@ -420,6 +420,7 @@ dependencies = [
  "midir",
  "raw-window-handle",
  "rfd",
+ "rustfft",
  "serde",
  "serde_json",
  "symphonia",

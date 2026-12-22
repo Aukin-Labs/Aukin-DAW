@@ -12,7 +12,7 @@ use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::media::{Asset, Frames};
-use crate::model::Song;
+use crate::model::{Song, TempoMap};
 
 /// Destino físico de una salida lógica. `first` empieza en 0.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,9 +68,60 @@ struct MixTrack {
     clips: Vec<MixClip>,
 }
 
+/// Click generado sobre el mapa de pulsos, por la salida «Click».
+struct Click {
+    map: TempoMap,
+    beats_per_bar: i64,
+    rate: f64,
+    output: Output,
+    delay: u64,
+}
+
+const CLICK_SECONDS: f64 = 0.03;
+
+/// Onda del click `seconds` después de su pulso.
+fn blip(seconds: f64, accent: bool) -> f32 {
+    if !(0.0..CLICK_SECONDS).contains(&seconds) {
+        return 0.0;
+    }
+    let pitch = if accent { 1600.0 } else { 1000.0 };
+    let wave = (seconds * pitch * std::f64::consts::TAU).cos();
+    (0.5 * wave * (1.0 - seconds / CLICK_SECONDS)) as f32
+}
+
+impl Click {
+    /// Muestra del click en el segundo `time` de la canción. El primero de cada compás
+    /// suena más agudo.
+    fn sample(&self, time: f64) -> f32 {
+        // El margen evita saltarse un pulso por redondeo.
+        let beat = (self.map.beat_at(time) + 1e-6).floor();
+        let accent = (beat as i64).rem_euclid(self.beats_per_bar) == 0;
+        blip((time - self.map.time_at(beat)).max(0.0), accent)
+    }
+
+    /// Cuadros que dura un pulso de la cuenta previa a partir del cuadro `position`.
+    fn count_period(&self, position: u64) -> f64 {
+        let beat = self.map.beat_at(position as f64 / self.rate).floor();
+        (self.map.time_at(beat + 4.0) - self.map.time_at(beat)) / 4.0 * self.rate
+    }
+
+    fn add(&self, frame: &mut [f32], sample: f32) {
+        frame[self.output.first] += sample;
+        if self.output.stereo {
+            frame[self.output.first + 1] += sample;
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Mix {
     tracks: Vec<MixTrack>,
+    /// `None` si la salida «Click» no existe en este equipo.
+    click: Option<Click>,
+    /// El click suena durante la canción (la cuenta suena aunque esté apagado).
+    click_on: bool,
+    /// Pulsos de la cuenta previa.
+    count_beats: u32,
     pub end: u64,
 }
 
@@ -84,6 +135,19 @@ impl Mix {
     ) -> Self {
         let any_solo = song.tracks.iter().any(|t| t.solo);
         let mut mix = Mix::default();
+        let output = routes.get("Click").copied().unwrap_or_default();
+        if output.fits(channels) && song.bpm > 0.0 {
+            let beats_per_bar = song.beats_per_bar.max(1);
+            mix.click = Some(Click {
+                map: song.tempo_map(),
+                beats_per_bar: i64::from(beats_per_bar),
+                rate: rate as f64,
+                output,
+                delay: (output.delay_ms.max(0.0) as f64 / 1000.0 * rate as f64) as u64,
+            });
+            mix.click_on = song.click;
+            mix.count_beats = song.count_in * beats_per_bar;
+        }
         for (index, track) in song.tracks.iter().enumerate() {
             let output = routes.get(&track.bus).copied().unwrap_or_default();
             let delay = (output.delay_ms.max(0.0) as f64 / 1000.0 * rate as f64) as u64;
@@ -126,6 +190,13 @@ impl Mix {
     /// Suma en `out` (intercalado, `channels` por cuadro) desde el cuadro `pos`.
     pub fn render(&self, pos: u64, channels: usize, out: &mut [f32], meters: &[AtomicU32]) {
         let frames = (out.len() / channels) as u64;
+        if let Some(click) = self.click.as_ref().filter(|_| self.click_on) {
+            for (at, frame) in (pos..).zip(out.chunks_exact_mut(channels)) {
+                if let Some(time) = at.checked_sub(click.delay) {
+                    click.add(frame, click.sample(time as f64 / click.rate));
+                }
+            }
+        }
         for track in &self.tracks {
             let mut peak = 0.0f32;
             if !track.output.fits(channels) {
@@ -156,6 +227,37 @@ impl Mix {
                 raise(meter, peak);
             }
         }
+    }
+}
+
+impl Mix {
+    /// Duración de la cuenta previa, en cuadros, si se reproduce desde `position`.
+    pub fn count_in(&self, position: u64) -> u64 {
+        self.click.as_ref().map_or(0, |click| {
+            (click.count_period(position) * f64::from(self.count_beats)).round() as u64
+        })
+    }
+
+    /// Escribe la cuenta previa a partir del cuadro `elapsed` de la cuenta y devuelve
+    /// cuántos cuadros de `out` ocupó; el resto es para la canción.
+    pub fn render_count_in(
+        &self,
+        position: u64,
+        elapsed: u64,
+        channels: usize,
+        out: &mut [f32],
+    ) -> usize {
+        let Some(click) = &self.click else { return 0 };
+        let left = self.count_in(position).saturating_sub(elapsed);
+        let used = (out.len() / channels).min(usize::try_from(left).unwrap_or(usize::MAX));
+        let period = click.count_period(position);
+        for (at, frame) in (elapsed..).zip(out.chunks_exact_mut(channels).take(used)) {
+            let beat = ((at as f64 + 0.5) / period).floor();
+            let seconds = (at as f64 - beat * period).max(0.0) / click.rate;
+            let accent = (beat as i64).rem_euclid(click.beats_per_bar) == 0;
+            click.add(frame, blip(seconds, accent));
+        }
+        used
     }
 }
 
@@ -426,6 +528,9 @@ where
     let rate = config.sample_rate as f32;
     let mut buffer: Vec<f32> = Vec::with_capacity(channels * 16_384);
     let mut position = 0u64;
+    let mut was_playing = false;
+    // Cuadros de cuenta previa ya tocados; `None` si no se está contando.
+    let mut counting: Option<u64> = None;
     // Rampa de ~5 ms al reproducir y pausar, para que no haya chasquidos.
     let mut level = 0.0f32;
     let ramp = 1.0 / (0.005 * rate);
@@ -449,6 +554,12 @@ where
                 level = 0.0;
             }
             let playing = shared.playing.load(Relaxed);
+            if playing && !was_playing {
+                counting = Some(0);
+            } else if !playing {
+                counting = None;
+            }
+            was_playing = playing;
             if playing || level > 0.0 {
                 let mix = shared.mix.load();
                 let (loop_start, loop_end) = (
@@ -456,12 +567,18 @@ where
                     shared.loop_end.load(Relaxed),
                 );
                 let region = (playing && loop_end > loop_start).then_some((loop_start, loop_end));
+                let mut counted = 0;
+                if let Some(elapsed) = counting {
+                    counted = mix.render_count_in(position, elapsed, channels, &mut buffer);
+                    let elapsed = elapsed + counted as u64;
+                    counting = (elapsed < mix.count_in(position)).then_some(elapsed);
+                }
                 position = render_block(
                     &mix,
                     position,
                     region,
                     channels,
-                    &mut buffer,
+                    &mut buffer[counted * channels..],
                     &shared.track_peaks,
                 );
                 for frame in buffer.chunks_exact_mut(channels) {

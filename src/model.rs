@@ -15,6 +15,18 @@ pub struct Song {
     pub bpm: f64,
     #[serde(default = "default_beats")]
     pub beats_per_bar: u32,
+    /// Segundos donde cae el primer tiempo del compás 1.
+    #[serde(default)]
+    pub first_beat: f64,
+    /// Click generado por la app mientras suena la canción.
+    #[serde(default)]
+    pub click: bool,
+    /// Compases de cuenta antes de reproducir.
+    #[serde(default)]
+    pub count_in: u32,
+    /// Mapa de pulsos: segundos de cada uno, en orden. Vacío = tempo fijo `bpm`.
+    #[serde(default)]
+    pub beats: Vec<f64>,
     pub assets: Vec<AssetInfo>,
     pub tracks: Vec<Track>,
     /// Secciones de la canción (intro, coro...). Sin ordenar.
@@ -96,6 +108,10 @@ impl Default for Song {
             name: "Sin título".into(),
             bpm: default_bpm(),
             beats_per_bar: default_beats(),
+            first_beat: 0.0,
+            click: false,
+            count_in: 0,
+            beats: Vec::new(),
             assets: Vec::new(),
             tracks: Vec::new(),
             markers: Vec::new(),
@@ -118,7 +134,75 @@ impl Track {
     }
 }
 
+/// Convierte entre segundos y pulsos. El pulso 0 es el primer tiempo del compás 1.
+#[derive(Clone, Debug)]
+pub struct TempoMap {
+    beats: Vec<f64>,
+    /// Segundos por pulso antes del primero y después del último de la lista.
+    before: f64,
+    after: f64,
+    /// Posición en la lista (puede caer fuera) del pulso 0.
+    origin: f64,
+}
+
+impl TempoMap {
+    fn index_at(&self, seconds: f64) -> f64 {
+        let last = self.beats.len() - 1;
+        let next = self.beats.partition_point(|&b| b <= seconds);
+        if next == 0 {
+            (seconds - self.beats[0]) / self.before
+        } else if next > last {
+            last as f64 + (seconds - self.beats[last]) / self.after
+        } else {
+            let (a, b) = (self.beats[next - 1], self.beats[next]);
+            (next - 1) as f64 + (seconds - a) / (b - a)
+        }
+    }
+
+    /// Pulso (con fracción) que cae en `seconds`.
+    pub fn beat_at(&self, seconds: f64) -> f64 {
+        self.index_at(seconds) - self.origin
+    }
+
+    /// Segundos en los que cae el pulso `beat`.
+    pub fn time_at(&self, beat: f64) -> f64 {
+        let index = beat + self.origin;
+        let last = self.beats.len() - 1;
+        if index <= 0.0 {
+            self.beats[0] + index * self.before
+        } else if index >= last as f64 {
+            self.beats[last] + (index - last as f64) * self.after
+        } else {
+            let i = index as usize;
+            self.beats[i] + (index - i as f64) * (self.beats[i + 1] - self.beats[i])
+        }
+    }
+}
+
 impl Song {
+    /// Con mapa de pulsos, el compás 1 empieza en el pulso más cercano a `first_beat`.
+    pub fn tempo_map(&self) -> TempoMap {
+        if self.beats.len() < 2 {
+            let period = 60.0 / self.bpm;
+            return TempoMap {
+                beats: vec![self.first_beat, self.first_beat + period],
+                before: period,
+                after: period,
+                origin: 0.0,
+            };
+        }
+        let n = self.beats.len();
+        let span = (n - 1).min(8);
+        let mut map = TempoMap {
+            before: (self.beats[span] - self.beats[0]) / span as f64,
+            after: (self.beats[n - 1] - self.beats[n - 1 - span]) / span as f64,
+            beats: self.beats.clone(),
+            origin: 0.0,
+        };
+        map.origin = map.index_at(self.first_beat).round();
+        map
+    }
+
     pub fn next_asset_id(&self) -> u32 {
         self.assets.iter().map(|a| a.id + 1).max().unwrap_or(0)
     }

@@ -28,11 +28,14 @@ const HIDDEN: [&str; 2] = ["list", "open"];
 
 fn field_schema(name: &str, info: &str) -> Value {
     let kind = match name {
-        "track" | "clip" | "index" | "to_track" | "beats_per_bar" => "integer",
+        "track" | "clip" | "index" | "to_track" | "beats_per_bar" | "count_in" => "integer",
         "on" | "fit" => "boolean",
         "name" | "bus" | "path" => "string",
         _ => "number",
     };
+    if name == "beats" {
+        return json!({"type": "array", "items": {"type": "number"}, "description": info});
+    }
     json!({"type": kind, "description": info})
 }
 

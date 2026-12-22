@@ -37,15 +37,14 @@ impl Snap {
         }
     }
 
-    /// Paso en segundos; `None` si no hay imán.
-    pub fn step(self, bpm: f64, beats_per_bar: u32) -> Option<f64> {
-        let beat = 60.0 / bpm;
+    /// Paso en pulsos; `None` si no hay imán.
+    pub fn step(self, beats_per_bar: u32) -> Option<f64> {
         match self {
             Snap::Off => None,
-            Snap::Bar => Some(beat * beats_per_bar as f64),
-            Snap::Beat => Some(beat),
-            Snap::Half => Some(beat / 2.0),
-            Snap::Quarter => Some(beat / 4.0),
+            Snap::Bar => Some(beats_per_bar as f64),
+            Snap::Beat => Some(1.0),
+            Snap::Half => Some(0.5),
+            Snap::Quarter => Some(0.25),
         }
     }
 }

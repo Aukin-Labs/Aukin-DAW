@@ -303,7 +303,7 @@ impl App {
             "loading": self.wanted.is_some(),
             "position": self.engine.position(),
             "length": self.engine.end_seconds(),
-            "song": {"name": song.name, "index": self.selected_song, "bpm": song.bpm, "beats_per_bar": song.beats_per_bar},
+            "song": {"name": song.name, "index": self.selected_song, "bpm": song.bpm, "beats_per_bar": song.beats_per_bar, "first_beat": song.first_beat, "click": song.click, "count_in": song.count_in, "beats": song.beats.len()},
             "loop": {"enabled": self.loop_on, "region": region},
             "markers": self.sorted_markers().iter().enumerate()
                 .map(|(i, (_, m))| json!({"index": i, "name": m.name, "time": m.time})).collect::<Vec<_>>(),

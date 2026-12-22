@@ -140,7 +140,7 @@ impl App {
                     ui.label(
                         RichText::new(format!(
                             "{}   {}",
-                            bar_text(position, bpm, beats),
+                            bar_text(position, &self.current.song),
                             time_text(position)
                         ))
                         .size(44.0)

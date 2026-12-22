@@ -83,7 +83,8 @@ fn spaced(base: f64, zoom: f32, pixels: f32) -> u64 {
     n
 }
 
-fn grid(view: View, display: TimeDisplay, bpm: f64, beats_per_bar: u32) -> Grid {
+fn grid(view: View, display: TimeDisplay, song: &aukin_daw::model::Song) -> Grid {
+    let (bpm, beats_per_bar) = (song.bpm, song.beats_per_bar);
     let mut grid = Grid {
         lines: Vec::new(),
         labels: Vec::new(),
@@ -91,28 +92,36 @@ fn grid(view: View, display: TimeDisplay, bpm: f64, beats_per_bar: u32) -> Grid 
     };
     match display {
         TimeDisplay::Bars => {
+            let map = song.tempo_map();
+            let per_bar = beats_per_bar as f64;
+            // Duración media, solo para decidir cuánto detalle cabe.
             let beat = 60.0 / bpm;
-            let bar = beat * beats_per_bar as f64;
+            let bar = beat * per_bar;
             let label_every = spaced(bar, view.zoom, 46.0);
             // Cuántas subdivisiones por tiempo caben sin ensuciar.
             let parts: u64 = [4, 2, 1]
                 .into_iter()
                 .find(|p| (beat / *p as f64) as f32 * view.zoom >= 14.0)
                 .unwrap_or(0);
+            // En pulsos.
             let step = if parts > 0 {
-                beat / parts as f64
+                1.0 / parts as f64
             } else {
-                bar * spaced(bar, view.zoom, 14.0) as f64
+                per_bar * spaced(bar, view.zoom, 14.0) as f64
             };
-            let mut i = (view.scroll / step) as u64;
-            while i as f64 * step <= view.end() {
-                let t = i as f64 * step;
-                let bar_position = t / bar;
+            let mut i = (map.beat_at(view.scroll) / step).floor() as i64;
+            loop {
+                let position = i as f64 * step;
+                let t = map.time_at(position);
+                if t > view.end() {
+                    break;
+                }
+                let bar_position = position / per_bar;
                 let on_bar = (bar_position - bar_position.round()).abs() < 1e-6;
-                let beat_position = t / beat;
-                let on_beat = (beat_position - beat_position.round()).abs() < 1e-6;
-                let number = bar_position.round() as u64;
-                let kind = if on_bar && number.is_multiple_of(label_every) {
+                let on_beat = (position - position.round()).abs() < 1e-6;
+                let number = bar_position.round() as i64;
+                let labeled = on_bar && number.rem_euclid(label_every as i64) == 0;
+                let kind = if labeled {
                     Line::Major
                 } else if on_bar || (on_beat && parts > 1) {
                     Line::Medium
@@ -120,16 +129,19 @@ fn grid(view: View, display: TimeDisplay, bpm: f64, beats_per_bar: u32) -> Grid 
                     Line::Minor
                 };
                 grid.lines.push((t, kind));
-                if on_bar && number.is_multiple_of(label_every) {
+                if labeled && number >= 0 {
                     grid.labels.push((t, (number + 1).to_string()));
                 }
                 i += 1;
             }
-            let group = bar * label_every as f64;
-            let mut i = (view.scroll / group) as u64;
-            while i as f64 * group <= view.end() {
-                if i % 2 == 1 {
-                    grid.shaded.push((i as f64 * group, (i + 1) as f64 * group));
+            let group = per_bar * label_every as f64;
+            let mut i = (map.beat_at(view.scroll) / group).floor() as i64;
+            while map.time_at(i as f64 * group) <= view.end() {
+                if i.rem_euclid(2) == 1 {
+                    grid.shaded.push((
+                        map.time_at(i as f64 * group),
+                        map.time_at((i + 1) as f64 * group),
+                    ));
                 }
                 i += 1;
             }
@@ -185,13 +197,14 @@ fn paint_grid(painter: &Painter, rect: Rect, view: View, grid: &Grid, strength: 
 
 impl App {
     fn snap_time(&self, ui: &egui::Ui, seconds: f64) -> f64 {
-        let step = self
-            .settings
-            .snap
-            .step(self.current.song.bpm, self.current.song.beats_per_bar);
-        match step {
+        let song = &self.current.song;
+        match self.settings.snap.step(song.beats_per_bar) {
             // Alt suelta el imán mientras se arrastra.
-            Some(step) if !ui.input(|i| i.modifiers.alt) => (seconds / step).round() * step,
+            Some(step) if !ui.input(|i| i.modifiers.alt) => {
+                let map = song.tempo_map();
+                map.time_at((map.beat_at(seconds) / step).round() * step)
+                    .max(0.0)
+            }
             _ => seconds,
         }
     }
@@ -246,12 +259,7 @@ impl App {
             zoom: self.zoom,
             scroll: self.scroll_seconds,
         };
-        let grid = grid(
-            view,
-            self.settings.time_display,
-            self.current.song.bpm,
-            self.current.song.beats_per_bar,
-        );
+        let grid = grid(view, self.settings.time_display, &self.current.song);
 
         let (marker_row, _) =
             ui.allocate_exact_size(vec2(area.width(), MARKER_ROW), Sense::hover());
