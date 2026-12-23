@@ -75,7 +75,7 @@ jobs:
           } | Set-Content SHA256SUMS.txt
           Get-Content SHA256SUMS.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: aukin-daw-windows
           path: dist/*
