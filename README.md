@@ -6,6 +6,10 @@ A simple DAW for playing live with backing tracks, written in Rust (egui + cpal)
 
 The app's interface is in Spanish; on-screen labels are quoted here as they appear.
 
+![Edit view: timeline, section markers and mixer](docs/screenshots/edit.png)
+
+![Live view: playlist, large controls and section jumps](docs/screenshots/live.png)
+
 ```
 cargo run --release                    # open the app
 cargo run --release -- song.aukin      # open a song
