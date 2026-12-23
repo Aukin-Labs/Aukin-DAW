@@ -160,9 +160,16 @@ impl Mix {
                     let to = (from + (c.duration(asset.seconds()) * rate as f64) as usize)
                         .min(asset.frames.len());
                     let start = (c.start.max(0.0) * rate as f64).round() as u64 + delay;
+                    // Mientras se calcula un tono nuevo sigue sonando el anterior.
+                    let frames = match &asset.shifted {
+                        Some((_, shifted)) if song.transpose != 0 && track.changes_pitch() => {
+                            shifted
+                        }
+                        _ => &asset.frames,
+                    };
                     Some(MixClip {
                         start,
-                        frames: asset.frames.clone(),
+                        frames: frames.clone(),
                         from,
                         to,
                     })

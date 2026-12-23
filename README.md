@@ -29,12 +29,20 @@ Ejecutables en `target/release`: `aukin-daw.exe` (la app) y `aukinctl.exe` (clie
   dos canales vecinos parecidos forman un par estéreo y el resto queda en mono (el archivo no
   dice qué instrumento va en cada canal, así que hay que nombrarlas y ajustar el paneo).
 
+- **Tono:** «Tono» sube o baja la canción hasta 6 semitonos sin cambiar la velocidad y queda
+  guardado en ella. La batería, el click y la guía no cambian (se reconocen por el nombre o la
+  salida); con el tono cambiado, cada pista del mezclador tiene una casilla «Tono» para elegir.
+  Se calcula al elegirlo o al abrir la canción, tarda unos segundos y mientras tanto Play espera.
+  Usa [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (MIT).
+
 - **Click y cuenta:** «1 aquí» fija dónde empieza el compás 1, «Click» genera el click por la
   salida «Click» y «Cuenta» agrega compases antes de reproducir.
 - **Mapa de pulsos:** para grabaciones sin click, el comando `set_beats` guarda el momento de cada
   pulso; el click, la cuadrícula, el imán y el contador lo siguen sin tocar el audio.
-  **Detectar pulsos** lo calcula desde la pista del clip seleccionado o, sin selección, desde la
-  batería. Si detecta la mitad o el doble, pon antes un tempo aproximado.
+  **Detectar pulsos** lo calcula desde la pista del clip seleccionado o, sin selección, desde
+  todo lo que suena, y propone además el compás y dónde empieza. Usa el modelo
+  [Beat This!](https://github.com/CPJKU/beat_this) (MIT, incluido en el programa); revisa el
+  resultado de oído.
 
 ## Control externo
 

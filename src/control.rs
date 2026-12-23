@@ -221,6 +221,9 @@ pub enum Request {
     DetectBeats {
         track: Option<usize>,
     },
+    SetTranspose {
+        semitones: i32,
+    },
     SetClick {
         on: Option<bool>,
         count_in: Option<u32>,
@@ -250,6 +253,7 @@ pub enum Request {
         name: Option<String>,
         bus: Option<String>,
         pan: Option<f32>,
+        changes_pitch: Option<bool>,
     },
     DeleteTrack {
         track: usize,
@@ -317,15 +321,16 @@ pub fn describe() -> Value {
         {"cmd": "set_tempo", "args": {"bpm": "20 a 400, opcional", "beats_per_bar": "1 a 16, opcional"}, "info": "Cambia el tempo o el compás"},
         {"cmd": "set_first_beat", "args": {"time": "segundos, opcional (por defecto el cursor)"}, "info": "Fija dónde empieza el compás 1"},
         {"cmd": "set_beats", "args": {"beats": "lista de segundos en orden creciente; vacía = tempo fijo"}, "info": "Mapa de pulsos que siguen el click y la cuadrícula"},
-        {"cmd": "detect_beats", "args": {"track": "número desde 0, opcional (por defecto la batería)"}, "info": "Calcula el mapa de pulsos desde el audio"},
+        {"cmd": "detect_beats", "args": {"track": "número desde 0, opcional (por defecto todo lo que suena)"}, "info": "Calcula el mapa de pulsos, el compás y dónde empieza, desde el audio"},
         {"cmd": "set_click", "args": {"on": "true/false, opcional", "count_in": "compases de cuenta de 0 a 4, opcional"}, "info": "Click generado y cuenta de entrada"},
+        {"cmd": "set_transpose", "args": {"semitones": "de -6 a 6; 0 = tono original"}, "info": "Sube o baja el tono sin cambiar la velocidad; batería y click no cambian"},
         {"cmd": "add_marker", "args": {"time": "segundos, opcional (por defecto el cursor)", "name": "texto, opcional"}, "info": "Agrega un marcador"},
         {"cmd": "rename_marker", "args": {"index": "número desde 0 (orden por tiempo)", "name": "texto"}, "info": "Renombra un marcador"},
         {"cmd": "move_marker", "args": {"index": "número desde 0", "time": "segundos"}, "info": "Mueve un marcador"},
         {"cmd": "delete_marker", "args": {"index": "número desde 0"}, "info": "Borra un marcador"},
         {"cmd": "set_loop", "args": {"start": "segundos", "end": "segundos"}, "info": "Define la zona de bucle"},
         {"cmd": "clear_loop", "args": {}, "info": "Quita la zona de bucle"},
-        {"cmd": "set_track", "args": {"track": "número desde 0", "name": "texto, opcional", "bus": "Música, Click, Guía o Aux, opcional", "pan": "-1 a 1, opcional"}, "info": "Cambia nombre, salida o paneo de una pista"},
+        {"cmd": "set_track", "args": {"track": "número desde 0", "name": "texto, opcional", "bus": "Música, Click, Guía o Aux, opcional", "pan": "-1 a 1, opcional", "changes_pitch": "true/false, opcional: si sigue el cambio de tono"}, "info": "Cambia nombre, salida, paneo o tono de una pista"},
         {"cmd": "delete_track", "args": {"track": "número desde 0"}, "info": "Borra una pista"},
         {"cmd": "set_clip", "args": {"track": "número desde 0", "clip": "número desde 0", "start": "segundos, opcional", "offset": "segundos del audio, opcional", "length": "segundos, opcional (grande = hasta el final)", "to_track": "pista destino, opcional"}, "info": "Mueve o recorta un clip"},
         {"cmd": "split_clip", "args": {"track": "número desde 0", "clip": "número desde 0", "time": "segundos en la línea de tiempo"}, "info": "Divide un clip"},

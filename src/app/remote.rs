@@ -182,6 +182,7 @@ impl App {
             Request::List => json!({"ok": true, "commands": control::describe()}),
             Request::Status => self.status_json(),
             Request::Play if self.wanted.is_some() => fail("Todavía se está cargando la canción"),
+            Request::Play if self.pitch_pending() => fail("Todavía se está cambiando el tono"),
             Request::Play => {
                 self.engine.play();
                 done()
@@ -303,14 +304,15 @@ impl App {
             "loading": self.wanted.is_some(),
             "position": self.engine.position(),
             "length": self.engine.end_seconds(),
-            "song": {"name": song.name, "index": self.selected_song, "bpm": song.bpm, "beats_per_bar": song.beats_per_bar, "first_beat": song.first_beat, "click": song.click, "count_in": song.count_in, "beats": song.beats.len()},
+            "song": {"name": song.name, "index": self.selected_song, "bpm": song.bpm, "beats_per_bar": song.beats_per_bar, "first_beat": song.first_beat, "click": song.click, "count_in": song.count_in, "beats": song.beats.len(), "transpose": song.transpose},
+            "changing_pitch": self.pitch_pending(),
             "loop": {"enabled": self.loop_on, "region": region},
             "markers": self.sorted_markers().iter().enumerate()
                 .map(|(i, (_, m))| json!({"index": i, "name": m.name, "time": m.time})).collect::<Vec<_>>(),
             "editable": !self.live,
             "view": {"zoom": self.zoom, "scroll": self.scroll_seconds, "selected": self.selected_clip.map(|(t, c)| json!({"track": t, "clip": c}))},
             "tracks": song.tracks.iter().enumerate().map(|(i, t)| json!({
-                "index": i, "name": t.name, "bus": t.bus, "mute": t.mute, "solo": t.solo, "pan": t.pan,
+                "index": i, "name": t.name, "bus": t.bus, "mute": t.mute, "solo": t.solo, "pan": t.pan, "changes_pitch": t.changes_pitch(),
                 "db": if t.gain > 0.0 { Some(20.0 * t.gain.log10()) } else { None },
                 "clips": t.clips.iter().enumerate().map(|(c, clip)| {
                     let file = song.assets.iter().find(|a| a.id == clip.asset).map(|a| a.file_name.as_str());

@@ -104,6 +104,10 @@ impl App {
         let position = self.engine.position();
         let song = &self.current.song;
         let (bpm, beats) = (song.bpm, song.beats_per_bar);
+        let tone = match song.transpose {
+            0 => String::new(),
+            semitones => format!("   Tono {semitones:+}"),
+        };
         let current = self.selected_song;
         let count = self.settings.setlist.len();
         let next_index = current.map_or(0, |i| i + 1);
@@ -127,7 +131,7 @@ impl App {
                 );
             }
             ui.label(
-                RichText::new(format!("{bpm:.0} BPM   {beats}/4"))
+                RichText::new(format!("{bpm:.0} BPM   {beats}/4{tone}"))
                     .size(20.0)
                     .weak(),
             );

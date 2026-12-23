@@ -1,5 +1,6 @@
 //! Barra de menús y barra de transporte.
 
+use aukin_daw::pitch;
 use eframe::egui::{self, Button, RichText, vec2};
 
 use super::config::{Snap, TimeDisplay};
@@ -256,7 +257,7 @@ impl App {
             if ui
                 .add_enabled(!self.detecting, egui::Button::new("Detectar pulsos"))
                 .on_hover_text(
-                    "Mapa de tempo desde la pista del clip seleccionado; sin selección, desde la batería",
+                    "Mapa de tempo y compás desde la pista del clip seleccionado; sin selección, desde todo lo que suena",
                 )
                 .clicked()
             {
@@ -272,6 +273,24 @@ impl App {
                     .speed(0.05)
                     .suffix("/4"),
             );
+
+            ui.label("Tono");
+            egui::ComboBox::from_id_salt("tono")
+                .width(48.0)
+                .selected_text(format!("{:+}", self.current.song.transpose))
+                .show_ui(ui, |ui| {
+                    for semitones in (-pitch::RANGE..=pitch::RANGE).rev() {
+                        ui.selectable_value(
+                            &mut self.current.song.transpose,
+                            semitones,
+                            format!("{semitones:+}"),
+                        );
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Semitonos arriba o abajo, sin cambiar la velocidad. La batería y el click no cambian",
+                );
 
             ui.separator();
             if ui

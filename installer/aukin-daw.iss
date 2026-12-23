@@ -52,6 +52,8 @@ Source: "{#SourceDir}\aukin-daw.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\aukinctl.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\aukin-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
+Source: "..\assets\models\LICENSE-beat-this.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\LICENSE-signalsmith-stretch.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Aukin DAW"; Filename: "{app}\aukin-daw.exe"

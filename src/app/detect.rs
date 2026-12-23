@@ -18,25 +18,12 @@ pub(super) fn arrangement(song: &Song) -> Arrangement {
 }
 
 impl App {
-    /// La pista pedida; si no, las que parecen batería; si no hay, todo lo que suena.
+    /// La pista pedida; si no, todo lo que suena: el modelo está entrenado con mezclas.
     fn beat_sources(&self, chosen: Option<usize>) -> Vec<usize> {
         if let Some(track) = chosen {
             return vec![track];
         }
         let tracks = &self.current.song.tracks;
-        let drums: Vec<usize> = (0..tracks.len())
-            .filter(|&i| {
-                let name = tracks[i].name.to_lowercase();
-                [
-                    "drum", "bater", "kick", "bombo", "snare", "caja", "tom", "cymbal",
-                ]
-                .iter()
-                .any(|word| name.contains(word))
-            })
-            .collect();
-        if !drums.is_empty() {
-            return drums;
-        }
         (0..tracks.len())
             .filter(|&i| !tracks[i].mute && !["Click", "Guía"].contains(&tracks[i].bus.as_str()))
             .collect()
@@ -77,11 +64,13 @@ impl App {
         }
 
         self.detecting = true;
-        let names = names.join(", ");
+        let names = match names.as_slice() {
+            [name] => name.clone(),
+            names => format!("{} pistas", names.len()),
+        };
         self.status = format!("Detectando pulsos en {names}…");
         let (sender, ctx) = (self.sender.clone(), ctx.clone());
         let before = arrangement(&self.current.song);
-        let hint = self.current.song.bpm;
         std::thread::spawn(move || {
             let length = pieces
                 .iter()
@@ -94,7 +83,7 @@ impl App {
                     *out += (frame[0] + frame[1]) * 0.5;
                 }
             }
-            let result = beats::detect(&mono, rate, hint).map_err(|e| e.to_string());
+            let result = beats::detect(&mono, rate).map_err(|e| e.to_string());
             let _ = sender.send(Done::Beats(before, names.clone(), result));
             ctx.request_repaint();
         });

@@ -25,6 +25,8 @@ pub struct Asset {
     pub frames: Frames,
     pub rate: u32,
     pub peaks: Arc<Vec<f32>>,
+    /// El audio en otro tono y cuántos semitonos; ver `pitch`.
+    pub shifted: Option<(i32, Frames)>,
 }
 
 impl Asset {
@@ -45,6 +47,7 @@ impl Asset {
             frames: Arc::new(frames),
             rate: target_rate,
             peaks: Arc::new(peaks),
+            shifted: None,
         })
     }
 
