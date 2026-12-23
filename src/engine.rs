@@ -2,8 +2,8 @@
 //! recibe una foto inmutable del arreglo (`Mix`) y se controla con atómicos.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use arc_swap::ArcSwap;
@@ -11,8 +11,9 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use serde::{Deserialize, Serialize};
 
+use crate::effects;
 use crate::media::{Asset, Frames};
-use crate::model::{Song, TempoMap};
+use crate::model::{Effects, Song, TempoMap};
 
 /// Destino físico de una salida lógica. `first` empieza en 0.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,6 +67,36 @@ struct MixTrack {
     right: f32,
     output: Output,
     clips: Vec<MixClip>,
+    effects: Option<Rack>,
+}
+
+/// Cuadros que se procesan de una vez en los efectos.
+const BLOCK: usize = 512;
+
+/// Efectos de una pista. El estado pasa de una mezcla a la siguiente para que las colas no
+/// se corten al mover un control; solo lo toca el hilo de audio.
+struct Rack {
+    settings: Effects,
+    state: Option<Arc<Mutex<effects::State>>>,
+}
+
+impl MixTrack {
+    /// Suma en `target` (estéreo o lo que se le pida) los clips que suenan desde `pos`.
+    fn read(&self, pos: u64, frames: u64, mut write: impl FnMut(usize, [f32; 2])) {
+        for clip in &self.clips {
+            let start = clip.start;
+            let from = pos.max(start);
+            let to = (pos + frames).min(start + (clip.to - clip.from) as u64);
+            if from >= to {
+                continue;
+            }
+            let base = clip.from + (from - start) as usize;
+            let source = &clip.frames[base..base + (to - from) as usize];
+            for (at, sample) in ((from - pos) as usize..).zip(source) {
+                write(at, *sample);
+            }
+        }
+    }
 }
 
 /// Click generado sobre el mapa de pulsos, por la salida «Click».
@@ -123,6 +154,8 @@ pub struct Mix {
     /// Pulsos de la cuenta previa.
     count_beats: u32,
     pub end: u64,
+    /// Cuadros que siguen sonando los efectos después del final.
+    pub tail: u64,
 }
 
 impl Mix {
@@ -160,11 +193,9 @@ impl Mix {
                     let to = (from + (c.duration(asset.seconds()) * rate as f64) as usize)
                         .min(asset.frames.len());
                     let start = (c.start.max(0.0) * rate as f64).round() as u64 + delay;
-                    // Mientras se calcula un tono nuevo sigue sonando el anterior.
-                    let frames = match &asset.shifted {
-                        Some((_, shifted)) if song.transpose != 0 && track.changes_pitch() => {
-                            shifted
-                        }
+                    // Mientras se calcula un ajuste nuevo sigue sonando el anterior.
+                    let frames = match &asset.processed {
+                        Some((_, processed)) if song.render_for(track).is_some() => processed,
                         _ => &asset.frames,
                     };
                     Some(MixClip {
@@ -182,7 +213,15 @@ impl Mix {
             // el click a las principales sería peor que no oírlo.
             let audible = !track.mute && (!any_solo || track.solo) && output.fits(channels);
             if audible {
+                if track.effects.any() {
+                    let tail = (track.effects.tail() * rate as f64) as u64;
+                    mix.tail = mix.tail.max(tail);
+                }
                 mix.tracks.push(MixTrack {
+                    effects: track.effects.any().then_some(Rack {
+                        settings: track.effects,
+                        state: None,
+                    }),
                     index,
                     left: track.gain * (1.0 - track.pan).min(1.0),
                     right: track.gain * (1.0 + track.pan).min(1.0),
@@ -192,6 +231,34 @@ impl Mix {
             }
         }
         mix
+    }
+
+    /// Da estado a los efectos: el de la mezcla anterior si la pista ya los tenía.
+    /// Pide memoria, así que se llama fuera del hilo de audio.
+    pub fn attach_effects(&mut self, previous: Option<&Mix>, rate: u32) {
+        for track in &mut self.tracks {
+            let Some(rack) = &mut track.effects else {
+                continue;
+            };
+            let kept = previous
+                .and_then(|mix| mix.tracks.iter().find(|t| t.index == track.index))
+                .and_then(|t| t.effects.as_ref()?.state.clone());
+            rack.state =
+                Some(kept.unwrap_or_else(|| Arc::new(Mutex::new(effects::State::new(rate)))));
+        }
+    }
+
+    /// Borra las colas de los efectos, al saltar o al volver a reproducir.
+    pub fn reset_effects(&self) {
+        for state in self
+            .tracks
+            .iter()
+            .filter_map(|t| t.effects.as_ref()?.state.as_ref())
+        {
+            if let Ok(mut state) = state.try_lock() {
+                state.reset();
+            }
+        }
     }
 
     /// Suma en `out` (intercalado, `channels` por cuadro) desde el cuadro `pos`.
@@ -209,24 +276,38 @@ impl Mix {
             if !track.output.fits(channels) {
                 continue;
             }
-            for clip in &track.clips {
-                let start = clip.start;
-                let from = pos.max(start);
-                let to = (pos + frames).min(start + (clip.to - clip.from) as u64);
-                if from >= to {
-                    continue;
+            let mut put = |at: usize, sample: [f32; 2]| {
+                let (l, r) = (sample[0] * track.left, sample[1] * track.right);
+                peak = peak.max(l.abs()).max(r.abs());
+                let frame = &mut out[at * channels..(at + 1) * channels];
+                if track.output.stereo {
+                    frame[track.output.first] += l;
+                    frame[track.output.first + 1] += r;
+                } else {
+                    frame[track.output.first] += 0.5 * (l + r);
                 }
-                let base = clip.from + (from - start) as usize;
-                let source = &clip.frames[base..base + (to - from) as usize];
-                let target = &mut out[(from - pos) as usize * channels..];
-                for (frame, sample) in target.chunks_exact_mut(channels).zip(source) {
-                    let (l, r) = (sample[0] * track.left, sample[1] * track.right);
-                    peak = peak.max(l.abs()).max(r.abs());
-                    if track.output.stereo {
-                        frame[track.output.first] += l;
-                        frame[track.output.first + 1] += r;
-                    } else {
-                        frame[track.output.first] += 0.5 * (l + r);
+            };
+            let rack = track.effects.as_ref().and_then(|rack| {
+                let state = rack.state.as_ref()?.try_lock().ok()?;
+                Some((rack.settings, state))
+            });
+            match rack {
+                None => track.read(pos, frames, put),
+                // Con efectos se procesa todo el bloque, también sin audio: suenan las colas.
+                Some((settings, mut state)) => {
+                    let mut scratch = [[0.0f32; 2]; BLOCK];
+                    for offset in (0..frames as usize).step_by(BLOCK) {
+                        let length = BLOCK.min(frames as usize - offset);
+                        let block = &mut scratch[..length];
+                        block.fill([0.0; 2]);
+                        track.read(pos + offset as u64, length as u64, |at, sample| {
+                            block[at][0] += sample[0];
+                            block[at][1] += sample[1];
+                        });
+                        state.process(&settings, block);
+                        for (at, sample) in block.iter().enumerate() {
+                            put(offset + at, *sample);
+                        }
                     }
                 }
             }
@@ -413,7 +494,8 @@ impl Engine {
         self.shared.failed.load(Relaxed)
     }
 
-    pub fn set_mix(&mut self, mix: Mix) {
+    pub fn set_mix(&mut self, mut mix: Mix) {
+        mix.attach_effects(Some(&self.shared.mix.load()), self.rate);
         let old = self.shared.mix.swap(Arc::new(mix));
         self.retired.push(old);
         self.retired.retain(|m| Arc::strong_count(m) > 1);
@@ -561,6 +643,9 @@ where
                 level = 0.0;
             }
             let playing = shared.playing.load(Relaxed);
+            if seek != NO_SEEK || (playing && !was_playing) {
+                shared.mix.load().reset_effects();
+            }
             if playing && !was_playing {
                 counting = Some(0);
             } else if !playing {
@@ -592,7 +677,7 @@ where
                     level = (level + if playing { ramp } else { -ramp }).clamp(0.0, 1.0);
                     frame.iter_mut().for_each(|s| *s *= level);
                 }
-                if playing && position >= mix.end {
+                if playing && position >= mix.end + mix.tail {
                     shared.playing.store(false, Relaxed);
                     shared.finished.store(true, Relaxed);
                     position = 0;

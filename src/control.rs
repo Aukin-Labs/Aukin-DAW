@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
+use crate::model::Scale;
 use anyhow::{Context, Result};
 use midir::{MidiInput, MidiInputConnection};
 use serde::{Deserialize, Serialize};
@@ -224,6 +225,37 @@ pub enum Request {
     SetTranspose {
         semitones: i32,
     },
+    /// Cada efecto que venga cambia solo los campos que trae.
+    SetEffects {
+        track: usize,
+        eq: Option<Value>,
+        compressor: Option<Value>,
+        chorus: Option<Value>,
+        delay: Option<Value>,
+        reverb: Option<Value>,
+    },
+    /// Cambia solo los datos que vengan.
+    SetInfo {
+        artist: Option<String>,
+        album: Option<String>,
+        author: Option<String>,
+        year: Option<u16>,
+        song_key: Option<String>,
+        tuning_hz: Option<f32>,
+        instrument_tuning: Option<String>,
+        capo: Option<u8>,
+        lyrics: Option<String>,
+        notes: Option<String>,
+    },
+    DetectKey,
+    SetAutotune {
+        track: usize,
+        on: Option<bool>,
+        key: Option<u8>,
+        scale: Option<Scale>,
+        amount: Option<f32>,
+        speed_ms: Option<f32>,
+    },
     SetClick {
         on: Option<bool>,
         count_in: Option<u32>,
@@ -303,6 +335,8 @@ pub enum Request {
 pub fn describe() -> Value {
     json!([
         {"cmd": "list", "args": {}, "info": "Muestra esta lista"},
+        {"cmd": "set_info", "args": {"artist": "texto, opcional", "album": "texto, opcional", "author": "compositor, opcional", "year": "número, opcional", "song_key": "tonalidad, p. ej. Mi menor, opcional", "tuning_hz": "frecuencia del La, opcional", "instrument_tuning": "texto, p. ej. Drop D, opcional", "capo": "traste, opcional", "lyrics": "letra, opcional", "notes": "texto, opcional"}, "info": "Cambia los datos de la canción; texto vacío o 0 borra"},
+        {"cmd": "detect_key", "args": {}, "info": "Detecta la tonalidad y la afinación y las anota en los datos de la canción (tarda unos segundos; míralo con status)"},
         {"cmd": "status", "args": {}, "info": "Estado, canción, marcadores y pistas"},
         {"cmd": "play", "args": {}, "info": "Reproduce"},
         {"cmd": "pause", "args": {}, "info": "Pausa"},
@@ -324,6 +358,8 @@ pub fn describe() -> Value {
         {"cmd": "detect_beats", "args": {"track": "número desde 0, opcional (por defecto todo lo que suena)"}, "info": "Calcula el mapa de pulsos, el compás y dónde empieza, desde el audio"},
         {"cmd": "set_click", "args": {"on": "true/false, opcional", "count_in": "compases de cuenta de 0 a 4, opcional"}, "info": "Click generado y cuenta de entrada"},
         {"cmd": "set_transpose", "args": {"semitones": "de -6 a 6; 0 = tono original"}, "info": "Sube o baja el tono sin cambiar la velocidad; batería y click no cambian"},
+        {"cmd": "set_effects", "args": {"track": "número desde 0", "eq": "opcional: {on, low_cut_hz, low_hz, low_db, mid_hz, mid_db, mid_q, high_hz, high_db}", "compressor": "opcional: {on, threshold_db, ratio, attack_ms, release_ms, makeup_db}", "chorus": "opcional: {on, rate_hz, depth_ms, mix}", "delay": "opcional: {on, time_ms, feedback, mix}", "reverb": "opcional: {on, size, damping, mix}"}, "info": "Efectos de una pista; solo cambia lo que se manda"},
+        {"cmd": "set_autotune", "args": {"track": "número desde 0", "on": "true/false, opcional", "key": "tónica de 0 (Do) a 11 (Si), opcional", "scale": "chromatic, major o minor, opcional", "amount": "corrección de 0 a 1, opcional", "speed_ms": "de 0 (robótico) a 500, opcional"}, "info": "Autotune de una pista de voz"},
         {"cmd": "add_marker", "args": {"time": "segundos, opcional (por defecto el cursor)", "name": "texto, opcional"}, "info": "Agrega un marcador"},
         {"cmd": "rename_marker", "args": {"index": "número desde 0 (orden por tiempo)", "name": "texto"}, "info": "Renombra un marcador"},
         {"cmd": "move_marker", "args": {"index": "número desde 0", "time": "segundos"}, "info": "Mueve un marcador"},

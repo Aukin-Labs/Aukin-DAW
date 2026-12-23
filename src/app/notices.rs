@@ -143,9 +143,13 @@ impl App {
             Some(_) if self.live => return,
             Some(path) => format!("Cargando «{}»…", storage::song_title(path)),
             None if self.importing => "Importando audio…".into(),
-            None if self.transposing => "Cambiando el tono…".into(),
+            None if self.processing => "Procesando audio…".into(),
             None if self.detecting => "Detectando pulsos…".into(),
-            None => return,
+            None if self.detecting_key => "Detectando la tonalidad…".into(),
+            None => match &self.running_tool {
+                Some(name) => format!("Ejecutando «{name}»…"),
+                None => return,
+            },
         };
         egui::Area::new(egui::Id::unique("busy"))
             .order(egui::Order::Foreground)

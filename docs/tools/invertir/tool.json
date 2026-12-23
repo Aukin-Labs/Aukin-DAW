@@ -1,0 +1,6 @@
+{
+  "name": "Invertir audio",
+  "description": "Da vuelta el audio del clip. Necesita ffmpeg instalado.",
+  "command": ["ffmpeg", "-y", "-i", "{input}", "-af", "areverse,volume={volumen}dB", "-c:a", "pcm_f32le", "{output}"],
+  "params": [{ "id": "volumen", "label": "Volumen (dB)", "min": -12, "max": 12, "default": 0 }]
+}

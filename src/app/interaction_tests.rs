@@ -747,11 +747,94 @@ fn a_new_key_is_computed_in_the_background_and_holds_play_until_ready() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(!h.app.pitch_pending());
-    let shifted = |h: &Harness| h.app.current.assets.values().any(|a| a.shifted.is_some());
+    let shifted = |h: &Harness| h.app.current.assets.values().any(|a| a.processed.is_some());
     assert!(shifted(&h));
 
     h.app
         .apply_edit(Request::SetTranspose { semitones: 0 }, &h.ctx.clone());
     h.idle();
     assert!(!shifted(&h), "el tono original no guarda copias");
+}
+
+#[test]
+fn track_effects_and_autotune_are_set_shown_and_undone() {
+    let mut h = harness();
+    let call = |h: &mut Harness, json: serde_json::Value| {
+        let request: Request = serde_json::from_value(json).unwrap();
+        let ctx = h.ctx.clone();
+        let reply = h.app.handle_request(request, &ctx);
+        h.idle();
+        reply
+    };
+    let chorus = serde_json::json!({"cmd": "set_effects", "track": 0, "chorus": {"on": true}});
+    assert_eq!(call(&mut h, chorus)["ok"], true);
+    let mix = serde_json::json!({"cmd": "set_effects", "track": 0, "chorus": {"mix": 0.7}});
+    assert_eq!(call(&mut h, mix)["ok"], true);
+    let fx = h.app.current.song.tracks[0].effects;
+    assert!(
+        fx.chorus.on && fx.chorus.mix == 0.7,
+        "solo cambia lo que se manda"
+    );
+    let wrong = serde_json::json!({"cmd": "set_effects", "track": 0, "reverb": {"tamano": 1}});
+    assert_eq!(call(&mut h, wrong)["ok"], false);
+
+    let tune = serde_json::json!({"cmd": "set_autotune", "track": 0, "on": true, "scale": "minor", "key": 9});
+    assert_eq!(call(&mut h, tune)["ok"], true);
+    for _ in 0..500 {
+        h.idle();
+        if !h.app.pitch_pending() && !h.app.processing {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(h.app.current.assets.values().any(|a| a.processed.is_some()));
+
+    // Las ventanas se dibujan sin cambiar nada por su cuenta.
+    let before = h.app.current.song.clone();
+    h.app.fx_window = Some(0);
+    h.app.tune_window = Some(0);
+    h.idle();
+    assert_eq!(h.app.current.song, before);
+
+    h.press(Key::Z, CONTROL);
+    assert!(!h.app.current.song.tracks[0].autotune.on);
+    assert!(h.app.current.assets.values().all(|a| a.processed.is_none()));
+    h.app.set_live(&h.ctx.clone(), true);
+    h.idle();
+    assert!(h.app.fx_window.is_none() && h.app.tune_window.is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn an_external_tool_replaces_the_clip_audio_and_can_be_undone() {
+    let mut h = harness();
+    let folder = super::config::data_dir().join("tools").join("copiar");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("tool.json"),
+        r#"{"name":"Copiar","command":["cmd","/C","copy","{input}","{output}"]}"#,
+    )
+    .unwrap();
+    h.app.reload_tools();
+    assert_eq!(h.app.tools.len(), 1);
+
+    let old = h.app.current.song.tracks[0].clips[0].asset;
+    h.app.selected_clip = Some((0, 0));
+    let audio = h.app.current.assets[&old].clone();
+    let frames = audio.frames.len();
+    let wav = aukin_daw::tools::run(
+        &h.app.tools[0],
+        &audio.frames,
+        h.app.engine.rate,
+        &Default::default(),
+    )
+    .unwrap();
+    let result = Asset::load(Arc::new(wav), "a (Copiar).wav", h.app.engine.rate).unwrap();
+    h.app.apply_tool(0, old, "a (Copiar).wav".into(), result);
+    h.idle();
+    let new = h.app.current.song.tracks[0].clips[0].asset;
+    assert_ne!(new, old);
+    assert_eq!(h.app.current.assets[&new].frames.len(), frames);
+    h.press(Key::Z, CONTROL);
+    assert_eq!(h.app.current.song.tracks[0].clips[0].asset, old);
 }

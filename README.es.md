@@ -18,6 +18,13 @@ cargo test
 
 Ejecutables en `target/release`: `aukin-daw.exe` (la app) y `aukinctl.exe` (cliente de la API).
 
+## Datos de la canción
+
+**Herramientas → Datos de la canción…** guarda en el `.aukin` artista, álbum, autor, año, tonalidad,
+frecuencia del La, afinación, capo, notas y letra. **Detectar tonalidad y afinación** las calcula a
+partir de las pistas con notas (sin batería ni voces). La tonalidad es una estimación: revísala. Si la nota más grave de la guitarra lo deja claro,
+también sugiere la afinación de las cuerdas.
+
 ## Uso
 
 - **Editar:** línea de tiempo con cuadrícula en compases o en tiempo, imán, mezclador y deshacer.
@@ -49,6 +56,45 @@ Ejecutables en `target/release`: `aukin-daw.exe` (la app) y `aukinctl.exe` (clie
   todo lo que suena, y propone además el compás y dónde empieza. Usa el modelo
   [Beat This!](https://github.com/CPJKU/beat_this) (MIT, incluido en el programa); revisa el
   resultado de oído.
+
+## Efectos y herramientas
+
+El menú **Herramientas** reúne lo que actúa sobre una pista:
+
+- **Efectos de pista** (también con el botón «FX» del mezclador): ecualizador con corte de graves,
+  compresor, chorus, delay y reverb, en ese orden y antes del volumen y el paneo. Funcionan en
+  tiempo real y se guardan con la canción.
+- **Autotune**, para una voz o cualquier instrumento de una nota a la vez: tonalidad, escala (todas
+  las notas, mayor o menor), cuánto corregir y en cuánto tiempo (0 ms suena robótico). Igual que el
+  cambio de tono, se calcula en segundo plano y Play espera. No toca el audio original.
+- **Detectar pulsos**, lo mismo que el botón de la barra.
+
+### Herramientas externas (plugins)
+
+Cualquier programa que lea un WAV y escriba otro puede ser una herramienta. Crea una carpeta con un
+`tool.json` dentro de la carpeta de herramientas (Herramientas → «Abrir la carpeta de
+herramientas», `%APPDATA%\Aukin DAW\tools`):
+
+```json
+{
+  "name": "Invertir audio",
+  "description": "Se muestra sobre los controles.",
+  "command": ["ffmpeg", "-y", "-i", "{input}", "-af", "areverse,volume={volumen}dB", "{output}"],
+  "params": [{ "id": "volumen", "label": "Volumen (dB)", "min": -12, "max": 12, "default": 0 }]
+}
+```
+
+`{input}` es el audio del clip seleccionado (WAV estéreo de 32 bits flotante), `{output}` el WAV que
+el programa debe escribir, y cada parámetro se reemplaza por su valor. No pasa por un intérprete de
+comandos; un programa que esté dentro de la carpeta de la herramienta gana al del sistema, y se
+ejecuta con esa carpeta como directorio de trabajo. El resultado reemplaza el audio del clip
+(Ctrl+Z vuelve). Hay un ejemplo en [`docs/tools/invertir`](docs/tools/invertir/tool.json)
+(necesita ffmpeg).
+
+Una herramienta es un programa con tus permisos: instala solo las de confianza. Aukin nunca toma
+herramientas de una canción o una playlist, y la API y el MCP no pueden ejecutarlas.
+
+Todavía no hay soporte para plugins VST ni CLAP.
 
 ## Cerrar y actualizar
 
@@ -135,3 +181,13 @@ iscc installer\aukin-daw.iss /DAppVersion=0.1.0   # instalador local (necesita I
 - **CI** (`.github/workflows/ci.yml`): en cada push y pull request revisa formato, clippy, pruebas y compila en release.
 - **Release** (`.github/workflows/release.yml`): sube la versión en `Cargo.toml`, haz commit y empuja una etiqueta igual, por ejemplo `git tag v0.2.0 && git push origin v0.2.0`. El flujo compila, genera el instalador, el ZIP y las sumas, y crea el release. Una etiqueta con guion (`v0.2.0-beta1`) se marca como versión preliminar. Desde la pestaña *Actions* se puede lanzar a mano para probar: deja los archivos como artefactos sin publicar nada.
 - **Dependabot** propone cada semana actualizaciones de dependencias y de acciones.
+
+## Licencia
+
+El código de Aukin DAW está bajo la [licencia MIT](LICENSE). Incluye el modelo de pulsos de
+[Beat This!](https://github.com/CPJKU/beat_this) (MIT) y Signalsmith Stretch (MIT).
+
+El modelo de tonalidad de [madmom](https://github.com/CPJKU/madmom_models) **no viene incluido**: se
+descarga aparte desde **Datos de la canción** y tiene licencia
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), que no permite uso comercial.
+Sus autores son Filip Korzeniowski y Gerhard Widmer (Universidad Johannes Kepler de Linz).

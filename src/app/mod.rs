@@ -6,14 +6,17 @@ mod detect;
 mod edit_api;
 #[cfg(test)]
 mod interaction_tests;
+mod key_model;
 mod live;
 mod mixer;
 mod notices;
 mod parent;
 mod prefs;
 mod remote;
+mod song_info;
 mod theme;
 mod timeline;
+mod tool_windows;
 mod toolbar;
 mod update;
 
@@ -98,10 +101,22 @@ enum Done {
     Release(bool, Result<Option<update::Release>, String>),
     /// Instalador descargado.
     Setup(Result<PathBuf, String>),
-    /// Semitonos y, por audio, el original del que se partió y el transpuesto.
-    Pitch(
-        i32,
-        Vec<(u32, aukin_daw::media::Frames, aukin_daw::media::Frames)>,
+    /// Tonalidad y afinación, y de qué arreglo se partió.
+    Key(
+        detect::Arrangement,
+        Option<aukin_daw::tonality::Analysis>,
+        Option<Result<aukin_daw::keymodel::Key, String>>,
+    ),
+    /// La descarga del modelo de tonalidad.
+    KeyModel(Result<(), String>),
+    /// Audios con otro tono o afinados.
+    Processed(Vec<pitch::Processed>),
+    /// Una herramienta externa: de qué arreglo partió, a qué frecuencia y su resultado
+    /// (pista, audio reemplazado, nombre y audio nuevo).
+    Tool(
+        detect::Arrangement,
+        u32,
+        Box<Result<(usize, u32, String, Asset), String>>,
     ),
 }
 
@@ -127,7 +142,18 @@ pub struct App {
     wanted: Option<PathBuf>,
     importing: bool,
     detecting: bool,
-    transposing: bool,
+    detecting_key: bool,
+    downloading_model: bool,
+    info_window: bool,
+    /// Título que tiene la ventana.
+    window_title: String,
+    processing: bool,
+    /// Pista cuyos efectos o autotune se están viendo.
+    fx_window: Option<usize>,
+    tune_window: Option<usize>,
+    plugin: Option<tool_windows::PluginDialog>,
+    tools: Vec<aukin_daw::tools::Tool>,
+    running_tool: Option<String>,
     updates: notices::Updates,
     sender: Sender<Done>,
     receiver: Receiver<Done>,
@@ -202,7 +228,16 @@ impl App {
             wanted: None,
             importing: false,
             detecting: false,
-            transposing: false,
+            detecting_key: false,
+            downloading_model: false,
+            info_window: false,
+            window_title: String::new(),
+            processing: false,
+            fx_window: None,
+            tune_window: None,
+            plugin: None,
+            tools: Vec::new(),
+            running_tool: None,
             updates: Default::default(),
             sender,
             receiver,
@@ -254,6 +289,7 @@ impl App {
         app.connect_midi(&cc.egui_ctx);
         app.start_api(&cc.egui_ctx);
         app.check_recovery();
+        app.reload_tools();
         if app.settings.update_check && !cfg!(test) {
             app.check_updates(false, &cc.egui_ctx);
         }
@@ -262,6 +298,8 @@ impl App {
             match std::env::var("AUKIN_VIEW").as_deref() {
                 Ok("live") => app.live = true,
                 Ok("prefs") => app.preferences = Some(prefs::Tab::Routing),
+                Ok("fx") => app.fx_window = Some(0),
+                Ok("tune") => app.tune_window = Some(0),
                 _ => {}
             }
         }
@@ -341,7 +379,7 @@ impl App {
         if self.engine.playing() {
             self.engine.pause();
         } else if self.pitch_pending() {
-            self.status = "Espera: se está cambiando el tono…".into();
+            self.status = "Espera: se está procesando el audio…".into();
         } else if self.wanted.is_none() {
             self.engine.play();
         }
@@ -351,28 +389,29 @@ impl App {
         !pitch::pending(&self.current.song, &self.current.assets).is_empty()
     }
 
-    /// Transpone en segundo plano lo que falte para el tono de la canción: al elegirlo, al
-    /// deshacer, al importar audio o al cambiar qué pistas lo siguen.
+    /// Procesa en segundo plano lo que falte de tono o autotune: al elegirlo, al deshacer,
+    /// al importar audio o al cambiar qué pistas lo siguen.
     fn sync_pitch(&mut self, ctx: &egui::Context) {
-        let semitones = self.current.song.transpose;
-        if semitones == 0 {
-            for asset in self.current.assets.values_mut() {
-                asset.shifted = None;
+        let wanted = pitch::wanted(&self.current.song);
+        for (id, asset) in &mut self.current.assets {
+            if !wanted.contains_key(id) {
+                asset.processed = None;
             }
         }
-        if self.transposing {
+        // Mientras se arrastra un control no vale la pena calcular los valores intermedios.
+        if self.processing || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
         let pieces = pitch::pending(&self.current.song, &self.current.assets);
         if pieces.is_empty() {
             return;
         }
-        self.transposing = true;
-        self.status = "Cambiando el tono…".into();
+        self.processing = true;
+        self.status = "Procesando audio…".into();
         let (sender, ctx, rate) = (self.sender.clone(), ctx.clone(), self.engine.rate);
         std::thread::spawn(move || {
-            let shifted = pitch::shift_all(pieces, rate, semitones);
-            let _ = sender.send(Done::Pitch(semitones, shifted));
+            let processed = pitch::render_all(pieces, rate);
+            let _ = sender.send(Done::Processed(processed));
             ctx.request_repaint();
         });
     }
@@ -505,6 +544,7 @@ impl App {
         self.drag = None;
         self.marker_drag = None;
         self.loop_on = false;
+        self.plugin = None;
         self.backed_up = self.saved.clone();
         self.scroll_seconds = 0.0;
         self.remix = true;
@@ -566,11 +606,11 @@ impl App {
         std::thread::spawn(move || {
             let result = storage::load_song(&path, rate)
                 .map(|(song, mut assets)| {
-                    // La canción llega ya en su tono, también la precargada.
+                    // La canción llega ya en su tono y afinada, también la precargada.
                     let pieces = pitch::pending(&song, &assets);
-                    for (id, _, shifted) in pitch::shift_all(pieces, rate, song.transpose) {
-                        if let Some(asset) = assets.get_mut(&id) {
-                            asset.shifted = Some((song.transpose, shifted));
+                    for done in pitch::render_all(pieces, rate) {
+                        if let Some(asset) = assets.get_mut(&done.id) {
+                            asset.processed = Some((done.render, done.frames));
                         }
                     }
                     Loaded { song, assets }
@@ -650,14 +690,14 @@ impl App {
                 }
                 Done::Release(asked, result) => self.found_release(asked, result, ctx),
                 Done::Setup(result) => self.downloaded(result, ctx),
-                Done::Pitch(semitones, shifted) => {
-                    self.transposing = false;
-                    for (id, source, frames) in shifted {
+                Done::Processed(processed) => {
+                    self.processing = false;
+                    for done in processed {
                         // Solo si sigue siendo el mismo audio (no otra canción ni otra salida).
-                        if let Some(asset) = self.current.assets.get_mut(&id)
-                            && Arc::ptr_eq(&asset.frames, &source)
+                        if let Some(asset) = self.current.assets.get_mut(&done.id)
+                            && Arc::ptr_eq(&asset.frames, &done.source)
                         {
-                            asset.shifted = Some((semitones, frames));
+                            asset.processed = Some((done.render, done.frames));
                         }
                     }
                     self.status.clear();
@@ -685,6 +725,23 @@ impl App {
                                 }
                             }
                         }
+                        Err(e) => self.status = format!("Error: {e}"),
+                    }
+                }
+                Done::Key(before, found, model) => self.found_key(before, found, model),
+                Done::KeyModel(result) => self.got_key_model(result),
+                Done::Tool(before, rate, result) => {
+                    self.running_tool = None;
+                    match *result {
+                        Ok(_)
+                            if rate != self.engine.rate
+                                || before != detect::arrangement(&self.current.song) =>
+                        {
+                            self.status =
+                                "La canción cambió mientras tanto; vuelve a aplicar la herramienta"
+                                    .into();
+                        }
+                        Ok((track, old, name, audio)) => self.apply_tool(track, old, name, audio),
                         Err(e) => self.status = format!("Error: {e}"),
                     }
                 }
@@ -1086,7 +1143,11 @@ impl eframe::App for App {
             self.current.song.name,
             if self.dirty() { " *" } else { "" }
         );
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        // Cada orden a la ventana pide redibujar: mandarla siempre tendría un núcleo ocupado.
+        if title != self.window_title {
+            self.window_title.clone_from(&title);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         self.update_bar(ui);
@@ -1109,6 +1170,8 @@ impl eframe::App for App {
                 .show(ui, |ui| self.timeline(ui));
         }
         self.preferences_window(&ctx);
+        self.tool_windows(&ctx);
+        self.info_window(&ctx);
         self.busy_indicator(&ctx);
         self.record_history(&ctx);
         self.sync_pitch(&ctx);
