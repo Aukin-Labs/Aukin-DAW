@@ -4,6 +4,10 @@
 
 DAW simple para tocar en vivo con pistas, escrito en Rust (egui + cpal). Hoy: Windows.
 
+![Vista de edición: línea de tiempo, marcadores y mezclador](docs/screenshots/edit.png)
+
+![Vista en vivo: playlist, controles grandes y saltos a secciones](docs/screenshots/live.png)
+
 ```
 cargo run --release                    # abrir la app
 cargo run --release -- cancion.aukin   # abrir una canción
