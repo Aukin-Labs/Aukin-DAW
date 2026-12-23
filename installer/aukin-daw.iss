@@ -51,7 +51,8 @@ Name: "associate"; Description: "Abrir los archivos .aukin con Aukin DAW"; Group
 Source: "{#SourceDir}\aukin-daw.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\aukinctl.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\aukin-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.es.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
 Source: "..\assets\models\LICENSE-beat-this.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\LICENSE-signalsmith-stretch.txt"; DestDir: "{app}"; Flags: ignoreversion
 
