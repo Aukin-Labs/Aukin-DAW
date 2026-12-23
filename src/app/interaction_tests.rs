@@ -530,7 +530,8 @@ fn api_edits_the_open_song_validates_and_can_be_undone() {
                 track: 1,
                 name: None,
                 bus: Some("click".into()),
-                pan: Some(-1.0)
+                pan: Some(-1.0),
+                changes_pitch: None,
             }
         )["ok"],
         true
@@ -543,7 +544,8 @@ fn api_edits_the_open_song_validates_and_can_be_undone() {
                 track: 1,
                 name: None,
                 bus: Some("Altavoz".into()),
-                pan: None
+                pan: None,
+                changes_pitch: None,
             }
         )["ok"],
         false
@@ -555,7 +557,8 @@ fn api_edits_the_open_song_validates_and_can_be_undone() {
                 track: 1,
                 name: None,
                 bus: None,
-                pan: Some(3.0)
+                pan: Some(3.0),
+                changes_pitch: None,
             }
         )["ok"],
         false
@@ -723,4 +726,32 @@ fn api_edits_the_open_song_validates_and_can_be_undone() {
     assert_eq!(h.app.current.song.bpm, 90.0);
     assert_eq!(call(&mut h, Request::Seek { seconds: 1.0 })["ok"], true);
     assert_eq!(call(&mut h, Request::Status)["editable"], false);
+}
+
+#[test]
+fn a_new_key_is_computed_in_the_background_and_holds_play_until_ready() {
+    let mut h = harness();
+    let changed = h
+        .app
+        .apply_edit(Request::SetTranspose { semitones: 2 }, &h.ctx.clone());
+    assert_eq!(changed["ok"], true);
+    assert!(h.app.pitch_pending());
+    h.app.toggle_play();
+    assert!(!h.app.engine.playing(), "no suena en el tono anterior");
+
+    for _ in 0..500 {
+        h.idle();
+        if !h.app.pitch_pending() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!h.app.pitch_pending());
+    let shifted = |h: &Harness| h.app.current.assets.values().any(|a| a.shifted.is_some());
+    assert!(shifted(&h));
+
+    h.app
+        .apply_edit(Request::SetTranspose { semitones: 0 }, &h.ctx.clone());
+    h.idle();
+    assert!(!shifted(&h), "el tono original no guarda copias");
 }

@@ -1,0 +1,4 @@
+[env]
+# ssstretch (cambio de tono) define su propio `make_unique` si cree que el C++ es anterior
+# a C++14, y MSVC dice serlo mientras no se le pida lo contrario.
+CXXFLAGS_x86_64-pc-windows-msvc = "/Zc:__cplusplus"

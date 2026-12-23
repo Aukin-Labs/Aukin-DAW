@@ -27,6 +27,9 @@ pub struct Song {
     /// Mapa de pulsos: segundos de cada uno, en orden. Vacío = tempo fijo `bpm`.
     #[serde(default)]
     pub beats: Vec<f64>,
+    /// Semitonos que se sube (o baja) lo que no es batería ni click.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub transpose: i32,
     pub assets: Vec<AssetInfo>,
     pub tracks: Vec<Track>,
     /// Secciones de la canción (intro, coro...). Sin ordenar.
@@ -60,6 +63,9 @@ pub struct Track {
     pub pan: f32,
     pub mute: bool,
     pub solo: bool,
+    /// Si el cambio de tono de la canción la deja igual; `None` = según su nombre y salida.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_pitch: Option<bool>,
     pub clips: Vec<Clip>,
 }
 
@@ -93,6 +99,10 @@ impl Clip {
     }
 }
 
+fn is_zero(value: &i32) -> bool {
+    *value == 0
+}
+
 fn default_bpm() -> f64 {
     120.0
 }
@@ -112,6 +122,7 @@ impl Default for Song {
             click: false,
             count_in: 0,
             beats: Vec::new(),
+            transpose: 0,
             assets: Vec::new(),
             tracks: Vec::new(),
             markers: Vec::new(),
@@ -129,7 +140,24 @@ impl Track {
             pan: 0.0,
             mute: false,
             solo: false,
+            keep_pitch: None,
             clips: Vec::new(),
+        }
+    }
+
+    /// Si sigue el cambio de tono: todo menos la batería, el click y la guía.
+    pub fn changes_pitch(&self) -> bool {
+        match self.keep_pitch {
+            Some(keep) => !keep,
+            None => {
+                let name = self.name.to_lowercase();
+                let drums = [
+                    "drum", "bater", "kick", "bombo", "snare", "caja", "tom", "cymbal", "perc",
+                    "overhead",
+                ];
+                !["Click", "Guía"].contains(&self.bus.as_str())
+                    && !drums.iter().any(|word| name.contains(word))
+            }
         }
     }
 }

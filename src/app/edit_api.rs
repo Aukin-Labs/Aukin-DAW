@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use aukin_daw::control::Request;
 use aukin_daw::model::{BUSES, Clip, Marker};
+use aukin_daw::pitch;
 use eframe::egui;
 use serde_json::{Value, json};
 
@@ -145,6 +146,16 @@ impl App {
                 done(format!("mapa de {count} pulsos"))
             }
             Request::DetectBeats { track } => self.detect_beats(track, ctx),
+            Request::SetTranspose { semitones } => {
+                if !(-pitch::RANGE..=pitch::RANGE).contains(&semitones) {
+                    return Err(format!(
+                        "semitones debe estar entre -{0} y {0}",
+                        pitch::RANGE
+                    ));
+                }
+                self.current.song.transpose = semitones;
+                done(format!("tono {semitones:+} semitonos"))
+            }
             Request::SetClick { on, count_in } => {
                 if on.is_none() && count_in.is_none() {
                     return Err("Da on, count_in o los dos".into());
@@ -220,10 +231,11 @@ impl App {
                 name,
                 bus,
                 pan,
+                changes_pitch,
             } => {
                 self.check_track(track)?;
-                if name.is_none() && bus.is_none() && pan.is_none() {
-                    return Err("Da name, bus, pan o varios".into());
+                if name.is_none() && bus.is_none() && pan.is_none() && changes_pitch.is_none() {
+                    return Err("Da name, bus, pan, changes_pitch o varios".into());
                 }
                 let bus = match bus {
                     Some(bus) => Some(
@@ -251,6 +263,9 @@ impl App {
                 }
                 if let Some(pan) = pan {
                     t.pan = pan;
+                }
+                if let Some(follows) = changes_pitch {
+                    t.keep_pitch = Some(!follows);
                 }
                 done(format!(
                     "pista {track} «{}»: salida {}, paneo {:.2}",

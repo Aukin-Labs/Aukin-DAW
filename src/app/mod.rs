@@ -25,6 +25,7 @@ use aukin_daw::control::{self, Action, Api, Call, MidiLink, Trigger};
 use aukin_daw::engine::{self, Engine, METERS, Mix, Output};
 use aukin_daw::media::Asset;
 use aukin_daw::model::{AssetInfo, Clip, Song, Track};
+use aukin_daw::pitch;
 use aukin_daw::storage;
 use config::{Settings, data_dir};
 use eframe::egui::{self, Color32, Key, Modifiers};
@@ -86,7 +87,16 @@ fn load_audio(path: &Path, rate: u32) -> Vec<Result<(String, Asset), String>> {
 enum Done {
     Song(PathBuf, u32, Result<Loaded, String>),
     Audio(u32, Vec<Result<(String, Asset), String>>),
-    Beats(detect::Arrangement, String, Result<Vec<f64>, String>),
+    Beats(
+        detect::Arrangement,
+        String,
+        Result<aukin_daw::beats::Detection, String>,
+    ),
+    /// Semitonos y, por audio, el original del que se partió y el transpuesto.
+    Pitch(
+        i32,
+        Vec<(u32, aukin_daw::media::Frames, aukin_daw::media::Frames)>,
+    ),
 }
 
 pub struct App {
@@ -111,6 +121,7 @@ pub struct App {
     wanted: Option<PathBuf>,
     importing: bool,
     detecting: bool,
+    transposing: bool,
     sender: Sender<Done>,
     receiver: Receiver<Done>,
 
@@ -184,6 +195,7 @@ impl App {
             wanted: None,
             importing: false,
             detecting: false,
+            transposing: false,
             sender,
             receiver,
             zoom: 24.0,
@@ -317,9 +329,41 @@ impl App {
     fn toggle_play(&mut self) {
         if self.engine.playing() {
             self.engine.pause();
+        } else if self.pitch_pending() {
+            self.status = "Espera: se está cambiando el tono…".into();
         } else if self.wanted.is_none() {
             self.engine.play();
         }
+    }
+
+    fn pitch_pending(&self) -> bool {
+        !pitch::pending(&self.current.song, &self.current.assets).is_empty()
+    }
+
+    /// Transpone en segundo plano lo que falte para el tono de la canción: al elegirlo, al
+    /// deshacer, al importar audio o al cambiar qué pistas lo siguen.
+    fn sync_pitch(&mut self, ctx: &egui::Context) {
+        let semitones = self.current.song.transpose;
+        if semitones == 0 {
+            for asset in self.current.assets.values_mut() {
+                asset.shifted = None;
+            }
+        }
+        if self.transposing {
+            return;
+        }
+        let pieces = pitch::pending(&self.current.song, &self.current.assets);
+        if pieces.is_empty() {
+            return;
+        }
+        self.transposing = true;
+        self.status = "Cambiando el tono…".into();
+        let (sender, ctx, rate) = (self.sender.clone(), ctx.clone(), self.engine.rate);
+        std::thread::spawn(move || {
+            let shifted = pitch::shift_all(pieces, rate, semitones);
+            let _ = sender.send(Done::Pitch(semitones, shifted));
+            ctx.request_repaint();
+        });
     }
 
     // ---- Ajustes e historial ----
@@ -499,7 +543,16 @@ impl App {
         let (sender, rate, ctx) = (self.sender.clone(), self.engine.rate, ctx.clone());
         std::thread::spawn(move || {
             let result = storage::load_song(&path, rate)
-                .map(|(song, assets)| Loaded { song, assets })
+                .map(|(song, mut assets)| {
+                    // La canción llega ya en su tono, también la precargada.
+                    let pieces = pitch::pending(&song, &assets);
+                    for (id, _, shifted) in pitch::shift_all(pieces, rate, song.transpose) {
+                        if let Some(asset) = assets.get_mut(&id) {
+                            asset.shifted = Some((song.transpose, shifted));
+                        }
+                    }
+                    Loaded { song, assets }
+                })
                 .map_err(|e| format!("{e:#}"));
             let _ = sender.send(Done::Song(path, rate, result));
             ctx.request_repaint();
@@ -573,6 +626,19 @@ impl App {
                         }
                     }
                 }
+                Done::Pitch(semitones, shifted) => {
+                    self.transposing = false;
+                    for (id, source, frames) in shifted {
+                        // Solo si sigue siendo el mismo audio (no otra canción ni otra salida).
+                        if let Some(asset) = self.current.assets.get_mut(&id)
+                            && Arc::ptr_eq(&asset.frames, &source)
+                        {
+                            asset.shifted = Some((semitones, frames));
+                        }
+                    }
+                    self.status.clear();
+                    self.remix = true;
+                }
                 Done::Beats(before, names, result) => {
                     self.detecting = false;
                     match result {
@@ -581,9 +647,19 @@ impl App {
                                 "La canción cambió mientras se detectaba; vuelve a intentarlo"
                                     .into();
                         }
-                        Ok(beats) => {
-                            self.status = format!("Mapa de {} pulsos desde {names}", beats.len());
-                            self.set_beats(beats);
+                        Ok(found) => {
+                            self.status =
+                                format!("Mapa de {} pulsos desde {names}", found.beats.len());
+                            self.set_beats(found.beats);
+                            if let Some(meter) = found.meter {
+                                self.current.song.beats_per_bar = meter.beats_per_bar;
+                                self.current.song.first_beat = meter.first_beat;
+                                self.status
+                                    .push_str(&format!(", compás de {}", meter.beats_per_bar));
+                                if meter.agreement < 0.8 {
+                                    self.status.push_str(" (dudoso: revisa «1 aquí»)");
+                                }
+                            }
                         }
                         Err(e) => self.status = format!("Error: {e}"),
                     }
@@ -997,6 +1073,7 @@ impl eframe::App for App {
         }
         self.preferences_window(&ctx);
         self.record_history(&ctx);
+        self.sync_pitch(&ctx);
 
         if std::mem::take(&mut self.remix) {
             let mix = Mix::build(

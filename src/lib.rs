@@ -5,4 +5,5 @@ pub mod control;
 pub mod engine;
 pub mod media;
 pub mod model;
+pub mod pitch;
 pub mod storage;

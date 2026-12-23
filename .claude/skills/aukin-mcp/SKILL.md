@@ -2,7 +2,7 @@
 name: aukin-mcp
 description: Ver y editar la canción abierta en Aukin DAW mediante su servidor MCP (aukin-mcp) o su API local (aukinctl). Usar cuando el usuario pida cargar pistas, reproducir, mezclar, poner marcadores o bucle, ajustar tempo, click o compás, detectar pulsos o editar clips en Aukin, en una canción o archivo .aukin.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # Aukin DAW por MCP
@@ -39,6 +39,7 @@ leer `status`.
 |---|---|
 | Transporte | `play` `pause` `toggle` `stop` `seek` `marker` `loop` `next_song` `previous_song` `song` |
 | Mezcla | `mute` `solo` `volume` (dB, -60 a 6) `set_track` (nombre, salida, paneo) |
+| Tono | `set_transpose` (semitonos, -6 a 6); `set_track changes_pitch=` |
 | Tempo y click | `set_tempo` `set_first_beat` `set_click` `set_beats` `detect_beats` |
 | Secciones | `add_marker` `rename_marker` `move_marker` `delete_marker` `set_loop` `clear_loop` |
 | Clips y pistas | `add_audio` `set_clip` `split_clip` `duplicate_clip` `delete_clip` `delete_track` |
@@ -55,12 +56,15 @@ leer `status`.
 
 ## Operaciones que terminan después
 
-`add_audio` y `detect_beats` responden antes de terminar.
+`add_audio`, `detect_beats` y `set_transpose` responden antes de terminar.
 
 - `add_audio` (wav, mp3, flac, ogg, mogg): una sola importación a la vez. Tras cada una, repite
   `status` hasta que aparezca la pista nueva; `loading` por sí solo no basta. Si responde «Ya se
   está importando», reintenta. Un `.mogg` crea varias pistas «canal N»: renómbralas y ajusta el
   paneo. Solo se abren los no cifrados.
+- `set_transpose`: espera a que `status` muestre `changing_pitch: false`; antes, `play` se rechaza.
+  Batería, click y guía no cambian por sí solas: revisa `changes_pitch` de cada pista, sobre todo
+  en las que vienen de un `.mogg` («canal N»), que no se reconocen por nombre.
 - `detect_beats`: repite `status` hasta que `song.beats` sea mayor que 0. Si falla, el motivo solo
   aparece en la barra de estado de la app.
 
@@ -70,11 +74,13 @@ van sincronizadas con el resto. Prefiere un multitrack completo de una misma tom
 ## Tempo, compás 1 y click
 
 - Grabación con click: `set_tempo`, `set_first_beat` en el primer tiempo y `set_click on=true`.
-- Sin click (tempo que se mueve): `detect_beats`. Sin `track` usa las pistas de batería.
+- Sin click (tempo que se mueve): `detect_beats`. Sin `track` usa todo lo que suena (funciona mejor
+  que una pista sola). También fija `beats_per_bar` y `first_beat`, pisando lo que hubiera.
 - Con mapa, `set_tempo bpm` no tiene efecto; `set_beats beats=[]` vuelve al tempo fijo.
-- El detector puede marcar **la mitad o el doble**. Contrasta `bpm` con lo que se sabe de la
-  canción. Para corregir: `set_beats beats=[]`, `set_tempo` con el valor aproximado y
-  `detect_beats` otra vez. Incluye bombo, caja y platillos, no solo el bombo.
+- El detector iguala los pasajes a la mitad o al doble al pulso de la mayoría de la canción, así que
+  una canción entera puede quedar a la mitad o al doble de lo esperado. Contrasta `bpm` con lo que
+  se sabe de ella; para corregir, genera tú los pulsos con `set_beats` (intercala o salta los de
+  `.aukin`). Repetir `detect_beats` da el mismo resultado.
 - El acento cae en el compás 1: se mueve con `set_first_beat`. Compases de 3 tiempos:
   `set_tempo beats_per_bar=3`.
 - El click sale por la salida «Click» y no tiene volumen propio: si no se oye, baja las pistas.

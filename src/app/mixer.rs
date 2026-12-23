@@ -58,6 +58,7 @@ impl App {
                 ui.set_width(STRIP_WIDTH - 8.0);
                 let track = &mut self.current.song.tracks[index];
                 let mut changed = false;
+                let transposed = self.current.song.transpose != 0;
                 ui.vertical_centered(|ui| {
                     let (bar, _) =
                         ui.allocate_exact_size(vec2(STRIP_WIDTH - 8.0, 4.0), Sense::hover());
@@ -113,6 +114,17 @@ impl App {
                         changed |=
                             theme::letter_toggle(ui, &mut track.solo, "S", theme::SOLO, "Solo");
                     });
+                    if transposed {
+                        let mut follows = track.changes_pitch();
+                        if ui
+                            .checkbox(&mut follows, "Tono")
+                            .on_hover_text("Esta pista sigue el cambio de tono de la canción")
+                            .changed()
+                        {
+                            track.keep_pitch = Some(!follows);
+                            changed = true;
+                        }
+                    }
                 });
                 changed
             })
