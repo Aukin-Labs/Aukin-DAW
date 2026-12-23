@@ -1,131 +1,150 @@
 # Aukin DAW
 
-DAW simple para tocar en vivo con pistas, escrito en Rust (egui + cpal). Hoy: Windows.
+**English** · [Español](README.es.md)
+
+A simple DAW for playing live with backing tracks, written in Rust (egui + cpal). Currently Windows only.
+
+The app's interface is in Spanish; on-screen labels are quoted here as they appear.
 
 ```
-cargo run --release                    # abrir la app
-cargo run --release -- cancion.aukin   # abrir una canción
-cargo run --release -- --control       # con la API local activa
-cargo run --example dispositivos       # canales que ofrece cada salida
+cargo run --release                    # open the app
+cargo run --release -- song.aukin      # open a song
+cargo run --release -- --control       # with the local API enabled
+cargo run --example dispositivos       # channels offered by each output
 cargo test
 ```
 
-Ejecutables en `target/release`: `aukin-daw.exe` (la app) y `aukinctl.exe` (cliente de la API).
+Executables are in `target/release`: `aukin-daw.exe` (the app) and `aukinctl.exe` (API client).
 
-## Uso
+## Usage
 
-- **Editar:** línea de tiempo con cuadrícula en compases o en tiempo, imán, mezclador y deshacer.
-  Tempo y compás de cada canción en la barra de transporte.
-  - Los clips se mueven arrastrando, se recortan desde sus bordes y se dividen con `S`.
-  - **Marcadores** de sección: `K` en el cursor, o doble clic en la fila de marcadores.
-    Clic salta, arrastrar mueve, clic derecho renombra o borra.
-  - **Bucle:** arrastra con el botón derecho sobre la regla (clic derecho lo quita) y activa con `L`.
-- **En vivo:** playlist, controles grandes, saltos a marcadores y bucle, también sonando.
-  Mientras suena no se puede cambiar de canción.
-- **Preferencias (Ctrl+,):** audio y búfer, salidas por canal con retraso, interfaz, edición,
-  en vivo, control (MIDI y API), archivos y lista de atajos.
+- **Edit view:** timeline with a grid in bars or time, snapping, mixer and undo.
+  Each song's tempo and time signature are in the transport bar.
+  - Drag clips to move them, drag their edges to trim them and press `S` to split them.
+  - **Section markers:** `K` at the cursor, or double-click the marker row.
+    Click to jump, drag to move, right-click to rename or delete.
+  - **Loop:** drag with the right button on the ruler (right-click removes it) and toggle with `L`.
+- **Live view:** playlist, large controls, marker jumps and loop, also during playback.
+  You can't switch songs while one is playing.
+- **Preferences (Ctrl+,):** audio and buffer, per-channel outputs with delay, interface, editing,
+  live, control (MIDI and API), files and the list of shortcuts.
 
-- **Importar audio:** WAV, MP3, FLAC, OGG y MOGG sin cifrar. Un `.mogg` se separa en pistas WAV:
-  dos canales vecinos parecidos forman un par estéreo y el resto queda en mono (el archivo no
-  dice qué instrumento va en cada canal, así que hay que nombrarlas y ajustar el paneo).
+- **Audio import:** WAV, MP3, FLAC, OGG and unencrypted MOGG. A `.mogg` is split into WAV tracks:
+  two similar neighbouring channels become a stereo pair and the rest stay mono (the file doesn't
+  say which instrument is on each channel, so you have to name them and set the panning).
 
-- **Tono:** «Tono» sube o baja la canción hasta 6 semitonos sin cambiar la velocidad y queda
-  guardado en ella. La batería, el click y la guía no cambian (se reconocen por el nombre o la
-  salida); con el tono cambiado, cada pista del mezclador tiene una casilla «Tono» para elegir.
-  Se calcula al elegirlo o al abrir la canción, tarda unos segundos y mientras tanto Play espera.
-  Usa [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (MIT).
+- **Pitch:** «Tono» moves the song up or down by up to 6 semitones without changing its speed, and
+  is saved with the song. Drums, click and guide are left alone (recognised by name or output);
+  once the pitch is changed, each mixer track has a «Tono» checkbox to choose. It is processed
+  when you pick it or when the song is opened, takes a few seconds, and Play waits meanwhile.
+  Uses [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (MIT).
 
-- **Click y cuenta:** «1 aquí» fija dónde empieza el compás 1, «Click» genera el click por la
-  salida «Click» y «Cuenta» agrega compases antes de reproducir.
-- **Mapa de pulsos:** para grabaciones sin click, el comando `set_beats` guarda el momento de cada
-  pulso; el click, la cuadrícula, el imán y el contador lo siguen sin tocar el audio.
-  **Detectar pulsos** lo calcula desde la pista del clip seleccionado o, sin selección, desde
-  todo lo que suena, y propone además el compás y dónde empieza. Usa el modelo
-  [Beat This!](https://github.com/CPJKU/beat_this) (MIT, incluido en el programa); revisa el
-  resultado de oído.
+- **Click and count-in:** «1 aquí» sets where bar 1 starts, «Click» generates a click on the
+  «Click» output and «Cuenta» adds count-in bars before playback.
+- **Beat map:** for recordings made without a click, the `set_beats` command stores the time of
+  every beat; click, grid, snapping and bar counter follow it without touching the audio.
+  **Detectar pulsos** (detect beats) computes it from the selected clip's track or, with nothing
+  selected, from everything that is audible, and also suggests the time signature and where the
+  song starts. It uses the [Beat This!](https://github.com/CPJKU/beat_this) model (MIT, bundled);
+  check the result by ear.
 
-## Cerrar y actualizar
+## Closing and updating
 
-- Si hay cambios sin guardar, al salir o cambiar de canción se ofrece guardarlos.
-- **Versiones nuevas:** al abrir, Aukin consulta los releases de GitHub. La copia instalada
-  descarga el instalador, comprueba su suma SHA-256 y lo ejecuta al cerrar la app; «Instalar y
-  reiniciar» lo hace al momento. Nunca instala con la app abierta, ni si hay otra ventana de
-  Aukin, ni muestra el aviso en modo En vivo. La versión portátil solo avisa. Se ajusta en
-  Preferencias → Archivos.
+- With unsaved changes, quitting or switching songs offers to save them.
+- **New versions:** on startup Aukin checks the GitHub releases. The installed copy downloads the
+  installer, verifies its SHA-256 sum and runs it when the app closes; «Instalar y reiniciar»
+  (install and restart) does it right away. It never installs while the app is open or while
+  another Aukin window is running, and shows no notice in live view. The portable version only
+  notifies. Configure it in Preferences → Files.
 
-## Control externo
+## External control
 
-- **Pedal o teclado MIDI:** Preferencias → Control → «Aprender» y tocar el pedal. Acciones:
-  reproducir/pausar, detener, inicio, canción siguiente/anterior, marcador siguiente/anterior y bucle.
-  Cambiar de canción solo funciona detenido y sin cambios sin guardar.
-- **API local** (`127.0.0.1:8731`, solo este equipo): una línea JSON por comando. Se activa con
-  `--control`, `--control=PUERTO` o en Preferencias.
+- **MIDI pedal or keyboard:** Preferences → Control → «Aprender» (learn), then press the pedal.
+  Actions: play/pause, stop, go to start, next/previous song, next/previous marker and loop.
+  Switching songs only works when stopped and with no unsaved changes.
+- **Local API** (`127.0.0.1:8731`, this computer only): one JSON line per command. Enable it with
+  `--control`, `--control=PORT` or in Preferences.
 
 ```
-aukinctl list                      # todos los comandos
+aukinctl list                      # all commands
 aukinctl status
 aukinctl play
 aukinctl seek seconds=12.5
-aukinctl marker name=Coro
+aukinctl marker name=Chorus
 aukinctl mute track=1 on=true
 aukinctl '{"cmd":"volume","track":0,"db":-6}'
 ```
 
-Los comandos y campos desconocidos se rechazan con un mensaje. Si no hay app escuchando,
-`aukinctl` explica cómo arrancarla. Una petición que no empiece con `{` (por ejemplo, de un navegador)
-se desconecta sin ejecutar nada.
+Unknown commands and fields are rejected with a message. If no app is listening, `aukinctl`
+explains how to start it. A request that doesn't start with `{` (from a browser, for example) is
+disconnected without running anything.
 
-## Archivos
+## Files
 
-- `.aukin`: una canción con sus audios (ZIP). Guarda tempo, marcadores, bucle y recortes.
-- `.aukinset`: playlist con todas sus canciones (ZIP). Al importarla, las canciones
-  se copian a `%APPDATA%\Aukin DAW\playlists`.
-- Las rutas dentro de esa carpeta se guardan relativas, así que la playlist sigue funcionando
-  si la carpeta cambia de lugar.
-- **Copias de respaldo** en `%APPDATA%\Aukin DAW\backups`: automáticas (cada 5 minutos si hay
-  cambios, configurable) y la versión anterior de cada guardado. Se conservan las últimas 30.
-  Archivo → Abrir copia de respaldo.
+- `.aukin`: one song with its audio (ZIP). Stores tempo, markers, loop and trims.
+- `.aukinset`: a playlist with all its songs (ZIP). On import, the songs are copied to
+  `%APPDATA%\Aukin DAW\playlists`.
+- Paths inside that folder are stored as relative, so the playlist keeps working if the folder
+  moves.
+- **Backups** in `%APPDATA%\Aukin DAW\backups`: automatic (every 5 minutes if there are changes,
+  configurable) and the previous version on every save. The latest 30 are kept.
+  File → Open backup.
 
-Las asignaciones de canales y sus retrasos se guardan en cada equipo, no en la canción.
-Si una pista apunta a un canal que el equipo no tiene, se silencia y la app avisa.
+Channel assignments and their delays are stored per computer, not in the song.
+If a track points to a channel the computer doesn't have, it is muted and the app warns you.
 
-## Pendiente
+## To do
 
-Android (prueba de varias salidas), iPad, interfaces que solo entregan sus salidas por ASIO,
-fundidos en los bordes de los clips, MIDI en Android.
+Android (multiple-output test), iPad, interfaces that only expose their outputs through ASIO,
+fades at clip edges, MIDI on Android.
 
-## Conectar una IA (MCP)
+## Connecting an AI (MCP)
 
-`aukin-mcp` es un servidor MCP que deja a una IA ver y editar la canción abierta: lo que pide aparece al instante en la pantalla del usuario. Traduce cada herramienta a la API local, así que el DAW debe estar abierto con `--control` (o «Control» activado en Preferencias).
-
-```
-claude mcp add aukin -- C:\ruta\a\aukin-mcp.exe
-```
-
-- **Qué puede hacer:** todo el transporte, y editar tempo, marcadores, bucle, pistas (nombre, salida, paneo, volumen), clips (mover, recortar, dividir, duplicar, borrar), importar audio, deshacer y rehacer, resaltar un clip y cambiar el zoom.
-- **Seguridad:** solo escucha en `127.0.0.1`. No expone `open` (abrir archivos por ruta). En modo En vivo rechaza toda edición y solo deja el transporte. Rechaza también las ediciones mientras el usuario arrastra algo.
-- **Control del usuario:** cada cambio de la IA es un paso de deshacer (Ctrl+Z) y la barra de estado dice «IA: …».
-- **Otro puerto:** `aukin-mcp --port 9000` o la variable `AUKIN_PORT`.
-
-## Instalar
-
-Desde la página de *Releases* del repositorio:
-
-- **`Aukin-DAW-X.Y.Z-setup.exe`**: instalador. Por defecto se instala solo para tu usuario (no pide administrador), crea el acceso en el menú Inicio y, si quieres, asocia los archivos `.aukin`. Los ajustes, la playlist y los respaldos viven en `%APPDATA%\Aukin DAW` y no se borran al desinstalar.
-- **`Aukin-DAW-X.Y.Z-windows-portable.zip`**: lo mismo sin instalar; descomprime y ejecuta `aukin-daw.exe`.
-- **`SHA256SUMS.txt`**: sumas para verificar las descargas.
-
-Los ejecutables no están firmados, así que Windows SmartScreen puede avisar la primera vez («Más información» → «Ejecutar de todos modos»).
-
-## Desarrollo y publicación
+`aukin-mcp` is an MCP server that lets an AI see and edit the open song: whatever it asks for
+appears on the user's screen right away. It translates each tool into the local API, so the DAW
+must be open with `--control` (or «Control» enabled in Preferences).
 
 ```
-cargo test                                   # pruebas
-cargo clippy --all-targets -- -D warnings    # lo mismo que exige el CI
+claude mcp add aukin -- C:\path\to\aukin-mcp.exe
+```
+
+- **What it can do:** the whole transport, and editing tempo, markers, loop, tracks (name, output,
+  pan, volume), clips (move, trim, split, duplicate, delete), importing audio, undo and redo,
+  highlighting a clip and changing the zoom.
+- **Safety:** it only listens on `127.0.0.1`. It doesn't expose `open` (opening files by path). In
+  live view it rejects all editing and only allows the transport. It also rejects edits while the
+  user is dragging something.
+- **User control:** every AI change is one undo step (Ctrl+Z) and the status bar shows «IA: …».
+- **Another port:** `aukin-mcp --port 9000` or the `AUKIN_PORT` variable.
+
+## Installing
+
+From the repository's *Releases* page:
+
+- **`Aukin-DAW-X.Y.Z-setup.exe`**: installer. By default it installs for your user only (no
+  administrator needed), adds a Start menu shortcut and, optionally, associates `.aukin` files.
+  Settings, playlist and backups live in `%APPDATA%\Aukin DAW` and are not removed on uninstall.
+- **`Aukin-DAW-X.Y.Z-windows-portable.zip`**: the same without installing; unzip and run
+  `aukin-daw.exe`.
+- **`SHA256SUMS.txt`**: checksums to verify the downloads.
+
+The executables are not signed, so Windows SmartScreen may warn you the first time
+(«More info» → «Run anyway»).
+
+## Development and releasing
+
+```
+cargo test                                   # tests
+cargo clippy --all-targets -- -D warnings    # same as CI requires
 cargo fmt --all
-iscc installer\aukin-daw.iss /DAppVersion=0.1.0   # instalador local (necesita Inno Setup 6)
+iscc installer\aukin-daw.iss /DAppVersion=0.1.0   # local installer (needs Inno Setup 6)
 ```
 
-- **CI** (`.github/workflows/ci.yml`): en cada push y pull request revisa formato, clippy, pruebas y compila en release.
-- **Release** (`.github/workflows/release.yml`): sube la versión en `Cargo.toml`, haz commit y empuja una etiqueta igual, por ejemplo `git tag v0.2.0 && git push origin v0.2.0`. El flujo compila, genera el instalador, el ZIP y las sumas, y crea el release. Una etiqueta con guion (`v0.2.0-beta1`) se marca como versión preliminar. Desde la pestaña *Actions* se puede lanzar a mano para probar: deja los archivos como artefactos sin publicar nada.
-- **Dependabot** propone cada semana actualizaciones de dependencias y de acciones.
+- **CI** (`.github/workflows/ci.yml`): on every push and pull request it checks formatting, clippy
+  and tests, and builds in release.
+- **Release** (`.github/workflows/release.yml`): bump the version in `Cargo.toml`, commit and push
+  a matching tag, for example `git tag v0.2.0 && git push origin v0.2.0`. The workflow builds,
+  generates the installer, the ZIP and the checksums, and creates the release. A tag with a hyphen
+  (`v0.2.0-beta1`) is marked as a pre-release. It can be run by hand from the *Actions* tab to try
+  it: the files are kept as artifacts and nothing is published.
+- **Dependabot** proposes dependency and action updates every week.
