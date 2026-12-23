@@ -69,5 +69,14 @@ Root: HKA; Subkey: "Software\Classes\AukinDAW.Song\shell\open\command"; ValueTyp
 
 [Run]
 Filename: "{app}\aukin-daw.exe"; Description: "{cm:LaunchProgram,Aukin DAW}"; Flags: nowait postinstall skipifsilent
+; Actualización pedida desde la app con «Instalar y reiniciar».
+Filename: "{app}\aukin-daw.exe"; Flags: nowait skipifnotsilent; Check: Relaunch
+
 
 ; Los ajustes, la playlist y las copias de respaldo viven en %APPDATA%\Aukin DAW y no se borran al desinstalar.
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;

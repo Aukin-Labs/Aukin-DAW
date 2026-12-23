@@ -8,12 +8,14 @@ mod edit_api;
 mod interaction_tests;
 mod live;
 mod mixer;
+mod notices;
 mod parent;
 mod prefs;
 mod remote;
 mod theme;
 mod timeline;
 mod toolbar;
+mod update;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -92,6 +94,10 @@ enum Done {
         String,
         Result<aukin_daw::beats::Detection, String>,
     ),
+    /// Si la pidió el usuario, y la versión nueva si la hay.
+    Release(bool, Result<Option<update::Release>, String>),
+    /// Instalador descargado.
+    Setup(Result<PathBuf, String>),
     /// Semitonos y, por audio, el original del que se partió y el transpuesto.
     Pitch(
         i32,
@@ -122,6 +128,7 @@ pub struct App {
     importing: bool,
     detecting: bool,
     transposing: bool,
+    updates: notices::Updates,
     sender: Sender<Done>,
     receiver: Receiver<Done>,
 
@@ -196,6 +203,7 @@ impl App {
             importing: false,
             detecting: false,
             transposing: false,
+            updates: Default::default(),
             sender,
             receiver,
             zoom: 24.0,
@@ -246,6 +254,9 @@ impl App {
         app.connect_midi(&cc.egui_ctx);
         app.start_api(&cc.egui_ctx);
         app.check_recovery();
+        if app.settings.update_check && !cfg!(test) {
+            app.check_updates(false, &cc.egui_ctx);
+        }
         // Atajos para revisar las vistas sin usar el ratón (solo en desarrollo).
         if cfg!(debug_assertions) {
             match std::env::var("AUKIN_VIEW").as_deref() {
@@ -459,15 +470,26 @@ impl App {
 
     // ---- Canciones ----
 
-    fn may_discard(&self) -> bool {
-        !self.dirty()
-            || self
-                .message_dialog()
-                .set_title("Cambios sin guardar")
-                .set_description("Se perderán los cambios de la canción actual. ¿Continuar?")
-                .set_buttons(MessageButtons::YesNo)
-                .show()
-                == MessageDialogResult::Yes
+    /// Antes de dejar la canción: ofrece guardarla. `false` = quedarse en ella.
+    fn may_discard(&mut self) -> bool {
+        if !self.dirty() {
+            return true;
+        }
+        let answer = self
+            .message_dialog()
+            .set_title("Cambios sin guardar")
+            .set_description(format!(
+                "¿Guardar los cambios de «{}» antes de continuar?",
+                self.current.song.name
+            ))
+            .set_buttons(MessageButtons::YesNoCancel)
+            .show();
+        match answer {
+            // Si no se llega a guardar, no se pierde nada: se cancela.
+            MessageDialogResult::Yes => self.save(false),
+            MessageDialogResult::No => true,
+            _ => false,
+        }
     }
 
     fn set_song(&mut self, loaded: Loaded, path: Option<PathBuf>) {
@@ -626,6 +648,8 @@ impl App {
                         }
                     }
                 }
+                Done::Release(asked, result) => self.found_release(asked, result, ctx),
+                Done::Setup(result) => self.downloaded(result, ctx),
                 Done::Pitch(semitones, shifted) => {
                     self.transposing = false;
                     for (id, source, frames) in shifted {
@@ -734,7 +758,8 @@ impl App {
         });
     }
 
-    fn save(&mut self, ask: bool) {
+    /// `true` si quedó guardada.
+    fn save(&mut self, ask: bool) -> bool {
         let path = match &self.path {
             Some(path) if !ask => path.clone(),
             _ => {
@@ -743,7 +768,7 @@ impl App {
                     .set_file_name(format!("{}.aukin", self.current.song.name))
                     .save_file()
                 else {
-                    return;
+                    return false;
                 };
                 self.current.song.name = storage::song_title(&path);
                 path
@@ -760,7 +785,9 @@ impl App {
             self.settings.last_song = Some(path.clone());
             self.path = Some(path);
             self.save_settings();
+            return true;
         }
+        false
     }
 
     // ---- Playlist ----
@@ -1017,6 +1044,14 @@ fn bar_text(seconds: f64, song: &Song) -> String {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(setup) = &self.updates.setup
+            && (self.updates.restart || self.settings.auto_update)
+        {
+            update::install(setup, self.updates.restart);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.parent = parent::Parent::of(frame);
         let ctx = ui.ctx().clone();
@@ -1042,6 +1077,7 @@ impl eframe::App for App {
             }
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.may_discard() {
+            self.updates.restart = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.shortcuts(&ctx);
@@ -1053,6 +1089,7 @@ impl eframe::App for App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        self.update_bar(ui);
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         if self.live {
             egui::Panel::left("setlist")
@@ -1072,6 +1109,7 @@ impl eframe::App for App {
                 .show(ui, |ui| self.timeline(ui));
         }
         self.preferences_window(&ctx);
+        self.busy_indicator(&ctx);
         self.record_history(&ctx);
         self.sync_pitch(&ctx);
 
