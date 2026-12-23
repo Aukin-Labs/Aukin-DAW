@@ -44,6 +44,15 @@ Ejecutables en `target/release`: `aukin-daw.exe` (la app) y `aukinctl.exe` (clie
   [Beat This!](https://github.com/CPJKU/beat_this) (MIT, incluido en el programa); revisa el
   resultado de oído.
 
+## Cerrar y actualizar
+
+- Si hay cambios sin guardar, al salir o cambiar de canción se ofrece guardarlos.
+- **Versiones nuevas:** al abrir, Aukin consulta los releases de GitHub. La copia instalada
+  descarga el instalador, comprueba su suma SHA-256 y lo ejecuta al cerrar la app; «Instalar y
+  reiniciar» lo hace al momento. Nunca instala con la app abierta, ni si hay otra ventana de
+  Aukin, ni muestra el aviso en modo En vivo. La versión portátil solo avisa. Se ajusta en
+  Preferencias → Archivos.
+
 ## Control externo
 
 - **Pedal o teclado MIDI:** Preferencias → Control → «Aprender» y tocar el pedal. Acciones:

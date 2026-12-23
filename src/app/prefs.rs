@@ -473,6 +473,22 @@ impl App {
             let _ = std::process::Command::new("explorer").arg(folder).spawn();
         }
         ui.separator();
+        ui.label(format!("Versión {}", super::update::CURRENT));
+        ui.checkbox(
+            &mut self.settings.update_check,
+            "Avisar cuando haya una versión nueva",
+        );
+        ui.add_enabled(
+            self.settings.update_check,
+            egui::Checkbox::new(
+                &mut self.settings.auto_update,
+                "Descargarla sola e instalarla al cerrar Aukin",
+            ),
+        );
+        if ui.button("Buscar ahora").clicked() {
+            self.check_updates(true, ui.ctx());
+        }
+        ui.separator();
         ui.label("Carpeta de canciones");
         let folder = self
             .settings

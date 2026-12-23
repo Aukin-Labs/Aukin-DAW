@@ -72,6 +72,10 @@ pub struct Settings {
 
     pub songs_folder: Option<PathBuf>,
     pub reopen_last: bool,
+    /// Preguntar a GitHub al abrir si hay una versión nueva.
+    pub update_check: bool,
+    /// Descargarla sola e instalarla al cerrar (solo en la copia instalada).
+    pub auto_update: bool,
     pub last_song: Option<PathBuf>,
     /// Minutos entre copias automáticas; 0 = apagado.
     pub autosave_minutes: u32,
@@ -100,6 +104,8 @@ impl Default for Settings {
             live_fullscreen: false,
             songs_folder: None,
             reopen_last: true,
+            update_check: true,
+            auto_update: true,
             last_song: None,
             autosave_minutes: 5,
             midi_input: None,
