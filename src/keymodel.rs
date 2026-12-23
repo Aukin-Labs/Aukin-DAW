@@ -177,7 +177,7 @@ fn unpickle(data: &[u8]) -> Result<(Vec<Value>, usize)> {
                 let added = stack.split_off(mark);
                 match &mut values[stack[mark - 1]] {
                     Value::Dict(items) if code == b'u' => {
-                        items.extend(added.chunks_exact(2).map(|p| (p[0], p[1])));
+                        items.extend(added.as_chunks::<2>().0.iter().map(|&[k, v]| (k, v)));
                     }
                     Value::List(items) if code == b'e' => items.extend(added),
                     _ => bail!("modelo dañado"),
@@ -283,8 +283,10 @@ impl Pickle {
             bail!("«{name}» no tiene datos");
         };
         let mut data: Vec<f32> = bytes
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
             .collect();
         ensure!(
             data.len() == shape.iter().product::<usize>(),
