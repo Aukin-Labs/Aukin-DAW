@@ -13,6 +13,8 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
+use crate::model::Render;
+
 pub type Frames = Arc<Vec<[f32; 2]>>;
 
 /// Resolución de la forma de onda dibujada.
@@ -25,8 +27,8 @@ pub struct Asset {
     pub frames: Frames,
     pub rate: u32,
     pub peaks: Arc<Vec<f32>>,
-    /// El audio en otro tono y cuántos semitonos; ver `pitch`.
-    pub shifted: Option<(i32, Frames)>,
+    /// El audio con otro tono o afinado, y con qué ajustes se calculó; ver `pitch`.
+    pub processed: Option<(Render, Frames)>,
 }
 
 impl Asset {
@@ -47,7 +49,7 @@ impl Asset {
             frames: Arc::new(frames),
             rate: target_rate,
             peaks: Arc::new(peaks),
-            shifted: None,
+            processed: None,
         })
     }
 
@@ -174,6 +176,28 @@ fn wav16(planes: &[&[f32]], rate: u32) -> Vec<u8> {
             let sample = (plane[i].clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
             out.extend_from_slice(&sample.to_le_bytes());
         }
+    }
+    out
+}
+
+/// WAV estéreo de 32 bits en coma flotante: lo que reciben las herramientas externas.
+pub fn wav_float(frames: &[[f32; 2]], rate: u32) -> Vec<u8> {
+    let data = (frames.len() * 8) as u32;
+    let mut out = Vec::with_capacity(44 + data as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&3u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 8).to_le_bytes());
+    out.extend_from_slice(&8u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    for sample in frames.iter().flatten() {
+        out.extend_from_slice(&sample.to_le_bytes());
     }
     out
 }

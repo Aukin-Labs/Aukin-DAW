@@ -2,7 +2,7 @@
 name: aukin-mcp
 description: Ver y editar la canción abierta en Aukin DAW mediante su servidor MCP (aukin-mcp) o su API local (aukinctl). Usar cuando el usuario pida cargar pistas, reproducir, mezclar, poner marcadores o bucle, ajustar tempo, click o compás, detectar pulsos o editar clips en Aukin, en una canción o archivo .aukin.
 metadata:
-  version: "1.1.0"
+  version: "1.3.0"
 ---
 
 # Aukin DAW por MCP
@@ -40,6 +40,7 @@ leer `status`.
 | Transporte | `play` `pause` `toggle` `stop` `seek` `marker` `loop` `next_song` `previous_song` `song` |
 | Mezcla | `mute` `solo` `volume` (dB, -60 a 6) `set_track` (nombre, salida, paneo) |
 | Tono | `set_transpose` (semitonos, -6 a 6); `set_track changes_pitch=` |
+| Efectos y voz | `set_effects` (eq, compressor, chorus, delay, reverb) `set_autotune` |
 | Tempo y click | `set_tempo` `set_first_beat` `set_click` `set_beats` `detect_beats` |
 | Secciones | `add_marker` `rename_marker` `move_marker` `delete_marker` `set_loop` `clear_loop` |
 | Clips y pistas | `add_audio` `set_clip` `split_clip` `duplicate_clip` `delete_clip` `delete_track` |
@@ -71,6 +72,15 @@ leer `status`.
 Antes de importar, mira qué hay en la carpeta: puede haber demos, acapellas u otras tomas que no
 van sincronizadas con el resto. Prefiere un multitrack completo de una misma toma.
 
+## Efectos y autotune
+
+- `set_effects` cambia solo los campos que mandas: `{"track": 6, "chorus": {"on": true, "mix": 0.4}}`.
+  `status` muestra `effects` y `autotune` de cada pista. Son en tiempo real.
+- `set_autotune` es para una voz sola (no mezclas ni acordes). Pide la tonalidad de la canción o
+  usa `scale: "chromatic"`; `key` va de 0 (Do) a 11 (Si). Se calcula en segundo plano: espera
+  `changing_pitch: false` antes de `play`.
+- Las herramientas externas del menú no se pueden ejecutar desde la API.
+
 ## Tempo, compás 1 y click
 
 - Grabación con click: `set_tempo`, `set_first_beat` en el primer tiempo y `set_click on=true`.
@@ -89,3 +99,9 @@ van sincronizadas con el resto. Prefiere un multitrack completo de una misma tom
 
 Di qué cambiaste, que falta guardar y qué queda por confirmar de oído. Cada cambio es un paso de
 `undo` (o Ctrl+Z del usuario).
+
+## Datos de la canción
+
+`set_info` cambia artista, álbum, autor, año, `song_key`, `tuning_hz`, `instrument_tuning`, capo, letra
+y notas. `detect_key` calcula tonalidad y La de referencia; el resultado aparece en `status` (`song.info`).
+La tonalidad es una estimación: si el mensaje dice que es dudosa, avisa al usuario.

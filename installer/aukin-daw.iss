@@ -53,6 +53,7 @@ Source: "{#SourceDir}\aukinctl.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\aukin-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.es.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\assets\models\LICENSE-beat-this.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\LICENSE-signalsmith-stretch.txt"; DestDir: "{app}"; Flags: ignoreversion
 

@@ -53,6 +53,7 @@ impl App {
             .fill(theme::HEADER)
             .corner_radius(4.0)
             .inner_margin(4.0);
+        let mut open_effects = false;
         let changed = frame
             .show(ui, |ui| {
                 ui.set_width(STRIP_WIDTH - 8.0);
@@ -103,7 +104,7 @@ impl App {
                     };
                     ui.label(RichText::new(db).small().monospace());
                     ui.horizontal(|ui| {
-                        ui.add_space(12.0);
+                        ui.spacing_mut().item_spacing.x = 3.0;
                         changed |= theme::letter_toggle(
                             ui,
                             &mut track.mute,
@@ -113,6 +114,14 @@ impl App {
                         );
                         changed |=
                             theme::letter_toggle(ui, &mut track.solo, "S", theme::SOLO, "Solo");
+                        let active = track.effects.any() || track.autotune.on;
+                        open_effects = ui
+                            .add(egui::Button::selectable(
+                                active,
+                                RichText::new("FX").small(),
+                            ))
+                            .on_hover_text("Efectos de la pista")
+                            .clicked();
                     });
                     if transposed {
                         let mut follows = track.changes_pitch();
@@ -131,6 +140,9 @@ impl App {
             .inner;
         if changed {
             self.remix = true;
+        }
+        if open_effects {
+            self.fx_window = Some(index);
         }
     }
 }

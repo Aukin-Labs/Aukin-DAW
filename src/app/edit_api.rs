@@ -146,6 +146,45 @@ impl App {
                 done(format!("mapa de {count} pulsos"))
             }
             Request::DetectBeats { track } => self.detect_beats(track, ctx),
+            Request::DetectKey => self.detect_key(ctx),
+            Request::SetInfo {
+                artist,
+                album,
+                author,
+                year,
+                song_key,
+                tuning_hz,
+                instrument_tuning,
+                capo,
+                lyrics,
+                notes,
+            } => {
+                if tuning_hz.is_some_and(|hz| hz != 0.0 && !(400.0..=480.0).contains(&hz)) {
+                    return Err("tuning_hz va de 400 a 480 (0 lo borra)".into());
+                }
+                if capo.is_some_and(|c| c > 12) {
+                    return Err("capo va de 0 a 12".into());
+                }
+                let info = &mut self.current.song.info;
+                let texts = [
+                    (&mut info.artist, artist),
+                    (&mut info.album, album),
+                    (&mut info.author, author),
+                    (&mut info.key, song_key),
+                    (&mut info.instrument_tuning, instrument_tuning),
+                    (&mut info.lyrics, lyrics),
+                    (&mut info.notes, notes),
+                ];
+                for (field, value) in texts {
+                    if let Some(value) = value {
+                        *field = value;
+                    }
+                }
+                info.year = year.unwrap_or(info.year);
+                info.capo = capo.unwrap_or(info.capo);
+                info.tuning_hz = tuning_hz.unwrap_or(info.tuning_hz);
+                done("datos de la canción actualizados")
+            }
             Request::SetTranspose { semitones } => {
                 if !(-pitch::RANGE..=pitch::RANGE).contains(&semitones) {
                     return Err(format!(
@@ -453,6 +492,68 @@ impl App {
                     self.scroll_seconds = scroll;
                 }
                 done("vista cambiada")
+            }
+            Request::SetEffects {
+                track,
+                eq,
+                compressor,
+                chorus,
+                delay,
+                reverb,
+            } => {
+                self.check_track(track)?;
+                let changes = [
+                    ("eq", eq),
+                    ("compressor", compressor),
+                    ("chorus", chorus),
+                    ("delay", delay),
+                    ("reverb", reverb),
+                ];
+                if changes.iter().all(|(_, c)| c.is_none()) {
+                    return Err("Da al menos un efecto".into());
+                }
+                let target = &mut self.current.song.tracks[track];
+                let mut all = serde_json::to_value(target.effects).map_err(|e| e.to_string())?;
+                for (name, change) in changes {
+                    let Some(change) = change else { continue };
+                    let Value::Object(fields) = change else {
+                        return Err(format!("{name} debe ser un objeto"));
+                    };
+                    for (field, value) in fields {
+                        all[name][&field] = value;
+                    }
+                }
+                target.effects =
+                    serde_json::from_value(all).map_err(|e| format!("Efecto no válido: {e}"))?;
+                done(format!("efectos de «{}»", target.name))
+            }
+            Request::SetAutotune {
+                track,
+                on,
+                key,
+                scale,
+                amount,
+                speed_ms,
+            } => {
+                self.check_track(track)?;
+                if key.is_some_and(|k| k > 11) {
+                    return Err("key va de 0 (Do) a 11 (Si)".into());
+                }
+                if amount.is_some_and(|a| !(0.0..=1.0).contains(&a)) {
+                    return Err("amount va de 0 a 1".into());
+                }
+                if speed_ms.is_some_and(|s| !(0.0..=500.0).contains(&s)) {
+                    return Err("speed_ms va de 0 a 500".into());
+                }
+                let target = &mut self.current.song.tracks[track];
+                let tune = &mut target.autotune;
+                tune.on = on.unwrap_or(tune.on);
+                tune.key = key.unwrap_or(tune.key);
+                tune.scale = scale.unwrap_or(tune.scale);
+                tune.amount = amount.unwrap_or(tune.amount);
+                tune.speed_ms = speed_ms.unwrap_or(tune.speed_ms);
+                let state = if tune.on { "puesto" } else { "quitado" };
+                done(format!("autotune {state} en «{}»", target.name))
             }
             _ => Err("Comando no reconocido como edición".into()),
         }

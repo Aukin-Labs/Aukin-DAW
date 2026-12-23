@@ -147,6 +147,7 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
                 }
             });
+            self.tools_menu(ui);
             ui.menu_button("Ayuda", |ui| {
                 if item(ui, edit, "Atajos de teclado", "") {
                     self.preferences = Some(prefs::Tab::Shortcuts);

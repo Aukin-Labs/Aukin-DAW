@@ -20,6 +20,13 @@ cargo test
 
 Executables are in `target/release`: `aukin-daw.exe` (the app) and `aukinctl.exe` (API client).
 
+## Song info
+
+**Herramientas → Datos de la canción…** stores artist, album, composer, year, key, A4 frequency,
+instrument tuning, capo, notes and lyrics in the `.aukin` file. **Detectar tonalidad y afinación**
+estimates key and tuning from the pitched tracks (drums and vocals are ignored). Check the key by ear. When the lowest guitar note makes it clear, it also suggests the
+string tuning.
+
 ## Usage
 
 - **Edit view:** timeline with a grid in bars or time, snapping, mixer and undo.
@@ -51,6 +58,44 @@ Executables are in `target/release`: `aukin-daw.exe` (the app) and `aukinctl.exe
   selected, from everything that is audible, and also suggests the time signature and where the
   song starts. It uses the [Beat This!](https://github.com/CPJKU/beat_this) model (MIT, bundled);
   check the result by ear.
+
+## Effects and tools
+
+The **Herramientas** (Tools) menu gathers what acts on a track:
+
+- **Track effects** (also the «FX» button in the mixer): equaliser with low cut, compressor, chorus,
+  delay and reverb, applied in that order, before volume and pan. They work in real time and are
+  saved with the song.
+- **Autotune**, for a voice or any one-note-at-a-time instrument: key, scale (all notes, major or
+  minor), how much to correct and how fast (0 ms sounds robotic). Like pitch changes, it is
+  processed in the background and Play waits. It doesn't touch the original audio.
+- **Detect beats**, the same as the transport button.
+
+### External tools (plugins)
+
+Any program that reads a WAV and writes another can be a tool. Make a folder with a `tool.json`
+inside the tools folder (Herramientas → «Abrir la carpeta de herramientas»,
+`%APPDATA%\Aukin DAW\tools`):
+
+```json
+{
+  "name": "Invertir audio",
+  "description": "Shown above the controls.",
+  "command": ["ffmpeg", "-y", "-i", "{input}", "-af", "areverse,volume={volumen}dB", "{output}"],
+  "params": [{ "id": "volumen", "label": "Volumen (dB)", "min": -12, "max": 12, "default": 0 }]
+}
+```
+
+`{input}` is the audio of the selected clip (32-bit float stereo WAV), `{output}` the WAV the program
+must write, and each parameter is replaced by its value. No shell is involved; a program found inside
+the tool's folder wins over one on the system, and the tool runs with that folder as its working
+directory. The result replaces the clip's audio (Ctrl+Z goes back). There is a working example in
+[`docs/tools/invertir`](docs/tools/invertir/tool.json) (needs ffmpeg).
+
+A tool is a program running with your permissions: only install the ones you trust. Aukin never
+takes tools from a song or a playlist, and the API and MCP can't run them.
+
+VST and CLAP plugins are not supported yet.
 
 ## Closing and updating
 
@@ -152,3 +197,13 @@ iscc installer\aukin-daw.iss /DAppVersion=0.1.0   # local installer (needs Inno 
   (`v0.2.0-beta1`) is marked as a pre-release. It can be run by hand from the *Actions* tab to try
   it: the files are kept as artifacts and nothing is published.
 - **Dependabot** proposes dependency and action updates every week.
+
+## License
+
+Aukin DAW's code is released under the [MIT License](LICENSE). It bundles the
+[Beat This!](https://github.com/CPJKU/beat_this) beat model (MIT) and Signalsmith Stretch (MIT).
+
+The [madmom](https://github.com/CPJKU/madmom_models) key model is **not included**: it is an optional
+download from the song info window, licensed under
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) (no commercial use), by Filip
+Korzeniowski and Gerhard Widmer (Johannes Kepler University Linz).

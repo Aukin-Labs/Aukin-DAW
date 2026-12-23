@@ -1,6 +1,7 @@
 [package]
 name = "aukin-daw"
-version = "0.4.0"
+version = "0.5.0"
+license = "MIT"
 edition = "2024"
 description = "DAW de audio para tocar en vivo: pistas, playlist, varias salidas y control por MIDI e IA"
 publish = false

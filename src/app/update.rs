@@ -57,7 +57,7 @@ pub fn newer(answer: &Value, current: &str) -> Option<Release> {
     })
 }
 
-fn agent() -> ureq::Agent {
+pub(super) fn agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     ureq::Agent::config_builder()
         // El TLS de Windows, con los certificados del sistema.

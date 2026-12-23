@@ -38,6 +38,35 @@ pub struct Song {
     /// Zona de repetición, en segundos.
     #[serde(default)]
     pub loop_region: Option<(f64, f64)>,
+    /// Ficha de la canción. No cambia cómo suena.
+    #[serde(default, skip_serializing_if = "SongInfo::is_empty")]
+    pub info: SongInfo,
+}
+
+/// Datos de la canción. Los textos vacíos y los ceros significan «sin dato».
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SongInfo {
+    pub artist: String,
+    pub album: String,
+    /// Quién la compuso.
+    pub author: String,
+    pub year: u16,
+    /// Tonalidad original, p. ej. «Mi menor».
+    pub key: String,
+    /// Frecuencia del La.
+    pub tuning_hz: f32,
+    /// Cómo afinar los instrumentos, p. ej. «Drop D» o «medio tono abajo».
+    pub instrument_tuning: String,
+    pub capo: u8,
+    pub lyrics: String,
+    pub notes: String,
+}
+
+impl SongInfo {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,7 +95,216 @@ pub struct Track {
     /// Si el cambio de tono de la canción la deja igual; `None` = según su nombre y salida.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_pitch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Effects::is_default")]
+    pub effects: Effects,
+    #[serde(default, skip_serializing_if = "Autotune::is_default")]
+    pub autotune: Autotune,
     pub clips: Vec<Clip>,
+}
+
+/// Efectos de una pista, en el orden en que se aplican. Antes del volumen y el paneo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Effects {
+    pub eq: Eq3,
+    pub compressor: Compressor,
+    pub chorus: Chorus,
+    pub delay: Delay,
+    pub reverb: Reverb,
+}
+
+impl Effects {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn any(&self) -> bool {
+        self.eq.on || self.compressor.on || self.chorus.on || self.delay.on || self.reverb.on
+    }
+
+    /// Segundos que sigue sonando después de que termina el audio.
+    pub fn tail(&self) -> f64 {
+        let delay = if self.delay.on {
+            let feedback = f64::from(self.delay.feedback.clamp(0.0, 0.9)).max(0.01);
+            // Repeticiones hasta bajar 40 dB.
+            let repeats = (0.01f64.ln() / feedback.ln()).ceil().max(1.0);
+            (f64::from(self.delay.time_ms) / 1000.0 * repeats).clamp(0.0, 8.0)
+        } else {
+            0.0
+        };
+        let reverb = if self.reverb.on {
+            1.0 + 3.0 * f64::from(self.reverb.size.clamp(0.0, 1.0))
+        } else {
+            0.0
+        };
+        delay + reverb
+    }
+}
+
+/// Ecualizador: corte de graves, graves, medios y agudos. Ganancias en dB.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Eq3 {
+    pub on: bool,
+    /// Quita lo que hay bajo esta frecuencia; 0 = sin corte.
+    pub low_cut_hz: f32,
+    pub low_hz: f32,
+    pub low_db: f32,
+    pub mid_hz: f32,
+    pub mid_db: f32,
+    pub mid_q: f32,
+    pub high_hz: f32,
+    pub high_db: f32,
+}
+
+impl Default for Eq3 {
+    fn default() -> Self {
+        Self {
+            on: false,
+            low_cut_hz: 0.0,
+            low_hz: 120.0,
+            low_db: 0.0,
+            mid_hz: 1000.0,
+            mid_db: 0.0,
+            mid_q: 1.0,
+            high_hz: 6000.0,
+            high_db: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Compressor {
+    pub on: bool,
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    /// Ganancia para recuperar el volumen perdido.
+    pub makeup_db: f32,
+}
+
+impl Default for Compressor {
+    fn default() -> Self {
+        Self {
+            on: false,
+            threshold_db: -18.0,
+            ratio: 3.0,
+            attack_ms: 10.0,
+            release_ms: 120.0,
+            makeup_db: 3.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Chorus {
+    pub on: bool,
+    pub rate_hz: f32,
+    pub depth_ms: f32,
+    /// 0 = solo original, 1 = solo efecto.
+    pub mix: f32,
+}
+
+impl Default for Chorus {
+    fn default() -> Self {
+        Self {
+            on: false,
+            rate_hz: 0.8,
+            depth_ms: 3.0,
+            mix: 0.4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Delay {
+    pub on: bool,
+    pub time_ms: f32,
+    pub feedback: f32,
+    pub mix: f32,
+}
+
+impl Default for Delay {
+    fn default() -> Self {
+        Self {
+            on: false,
+            time_ms: 350.0,
+            feedback: 0.3,
+            mix: 0.25,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Reverb {
+    pub on: bool,
+    pub size: f32,
+    pub damping: f32,
+    pub mix: f32,
+}
+
+impl Default for Reverb {
+    fn default() -> Self {
+        Self {
+            on: false,
+            size: 0.6,
+            damping: 0.5,
+            mix: 0.25,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scale {
+    #[default]
+    Chromatic,
+    Major,
+    Minor,
+}
+
+/// Corrección de afinación de una voz (o cualquier instrumento de una sola nota).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Autotune {
+    pub on: bool,
+    /// Tónica: 0 = Do, 1 = Do#, ... 11 = Si.
+    pub key: u8,
+    pub scale: Scale,
+    /// Cuánto se corrige, de 0 a 1.
+    pub amount: f32,
+    /// Lo que tarda en llegar a la nota; 0 = salto inmediato (efecto robótico).
+    pub speed_ms: f32,
+}
+
+impl Default for Autotune {
+    fn default() -> Self {
+        Self {
+            on: false,
+            key: 0,
+            scale: Scale::Chromatic,
+            amount: 1.0,
+            speed_ms: 60.0,
+        }
+    }
+}
+
+impl Autotune {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Cómo hay que procesar el audio de una pista antes de mezclarlo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Render {
+    pub semitones: i32,
+    pub tune: Option<Autotune>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +365,7 @@ impl Default for Song {
             tracks: Vec::new(),
             markers: Vec::new(),
             loop_region: None,
+            info: SongInfo::default(),
         }
     }
 }
@@ -141,6 +380,8 @@ impl Track {
             mute: false,
             solo: false,
             keep_pitch: None,
+            effects: Effects::default(),
+            autotune: Autotune::default(),
             clips: Vec::new(),
         }
     }
@@ -159,6 +400,19 @@ impl Track {
                     && !drums.iter().any(|word| name.contains(word))
             }
         }
+    }
+}
+
+impl Song {
+    /// Lo que hay que calcular para que la pista suene como debe; `None` = tal cual.
+    pub fn render_for(&self, track: &Track) -> Option<Render> {
+        let semitones = if track.changes_pitch() {
+            self.transpose
+        } else {
+            0
+        };
+        let tune = (track.autotune.on && track.autotune.amount > 0.0).then_some(track.autotune);
+        (semitones != 0 || tune.is_some()).then_some(Render { semitones, tune })
     }
 }
 

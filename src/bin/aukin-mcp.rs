@@ -28,9 +28,13 @@ const HIDDEN: [&str; 2] = ["list", "open"];
 
 fn field_schema(name: &str, info: &str) -> Value {
     let kind = match name {
-        "track" | "clip" | "index" | "to_track" | "beats_per_bar" | "count_in" => "integer",
+        "track" | "clip" | "index" | "to_track" | "beats_per_bar" | "count_in" | "year"
+        | "capo" => "integer",
         "on" | "fit" => "boolean",
-        "name" | "bus" | "path" => "string",
+        "name" | "bus" | "path" | "scale" | "artist" | "album" | "author" | "song_key"
+        | "instrument_tuning" | "lyrics" | "notes" => "string",
+        "key" => "integer",
+        "eq" | "compressor" | "chorus" | "delay" | "reverb" => "object",
         _ => "number",
     };
     if name == "beats" {
