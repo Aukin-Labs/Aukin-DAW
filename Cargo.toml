@@ -16,7 +16,7 @@ lewton = "0.10.2"
 midir = "0.11.2"
 raw-window-handle = "0.6"
 rfd = "0.18.0"
-rten = "0.24"
+rten = "0.28"
 rten-tensor = "0.24"
 rustfft = "6.4.1"
 serde = { version = "1.0.230", features = ["derive"] }
